@@ -163,6 +163,27 @@ final class CBCTests: XCTestCase {
         }
     }
 
+    func testDecryptRejectsInvalidCiphertextLengths() throws {
+        let key = SymmetricKey(data: try Data(hexString: "b6fc08df9b778d11850356b8bfc9561a"))
+        let iv = try AES._CBC.IV(ivBytes: Array(hexString: "00000000000000000000000000000000"))
+
+        for length in [0, 1, 15, 17, 31] {
+            let ciphertext = Data(repeating: 0, count: length)
+            for noPadding in [false, true] {
+                let context = "length=\(length), noPadding=\(noPadding)"
+                XCTAssertThrowsError(
+                    try AES._CBC.decrypt(ciphertext, using: key, iv: iv, noPadding: noPadding),
+                    context
+                ) { error in
+                    guard let error = error as? CryptoKitError, case .incorrectParameterSize = error else {
+                        XCTFail("Unexpected error for \(context): \(error)")
+                        return
+                    }
+                }
+            }
+        }
+    }
+
     func testDecryptRejectsPaddingLengthGreaterThanBlockSize() throws {
         // A plaintext whose final block claims a PKCS#7 pad length of 17 (0x11)
         // is invalid for a 16-byte block: the maximum valid PKCS#7 pad is one
