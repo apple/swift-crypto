@@ -85,9 +85,6 @@ extension MLDSA${parameter_set} {
             try self.backing.signature(for: data, context: context)
         }
 
-        /// The size of the private key in bytes.
-        static let byteCount = Backing.byteCount
-
         fileprivate final class Backing {
             fileprivate var key: MLDSA${parameter_set}_private_key
             var seed: Data
@@ -107,7 +104,7 @@ extension MLDSA${parameter_set} {
                         capacity: MLDSA${parameter_set}.InternalPublicKey.Backing.byteCount
                     ) { publicKeyPtr in
                         guard
-                            CCryptoBoringSSL_MLDSA${parameter_set}_generate_key(
+                            MLDSA${parameter_set}_generate_key(
                                 publicKeyPtr.baseAddress,
                                 seedPtr.baseAddress,
                                 &self.key
@@ -136,7 +133,7 @@ extension MLDSA${parameter_set} {
 
                 guard
                     self.seed.withUnsafeBytes({ seedPtr in
-                        CCryptoBoringSSL_MLDSA${parameter_set}_private_key_from_seed(
+                        MLDSA${parameter_set}_private_key_from_seed(
                             &self.key,
                             seedPtr.baseAddress,
                             MLDSA.seedByteCount
@@ -166,7 +163,7 @@ extension MLDSA${parameter_set} {
                     let bytes: ContiguousBytes = data.regions.count == 1 ? data.regions.first! : Array(data)
                     return bytes.withUnsafeBytes { dataPtr in
                         context.withUnsafeBytes { contextPtr in
-                            CCryptoBoringSSL_MLDSA${parameter_set}_sign(
+                            MLDSA${parameter_set}_sign(
                                 signaturePtr.baseAddress,
                                 &self.key,
                                 dataPtr.baseAddress,
@@ -184,9 +181,6 @@ extension MLDSA${parameter_set} {
 
                 return signature
             }
-
-            /// The size of the private key in bytes.
-            static let byteCount = Int(MLDSA${parameter_set}_PRIVATE_KEY_BYTES)
         }
     }
 }
@@ -251,7 +245,7 @@ extension MLDSA${parameter_set} {
 
             init(privateKeyBacking: InternalPrivateKey.Backing) {
                 self.key = .init()
-                CCryptoBoringSSL_MLDSA${parameter_set}_public_from_private(&self.key, &privateKeyBacking.key)
+                MLDSA${parameter_set}_public_from_private(&self.key, &privateKeyBacking.key)
             }
 
             /// Initialize a ML-DSA-${parameter_set} public key from a raw representation.
@@ -273,7 +267,7 @@ extension MLDSA${parameter_set} {
                 try bytes.withUnsafeBytes { rawBuffer in
                     try rawBuffer.withMemoryRebound(to: UInt8.self) { buffer in
                         var cbs = CBS(data: buffer.baseAddress, len: buffer.count)
-                        guard CCryptoBoringSSL_MLDSA${parameter_set}_parse_public_key(&self.key, &cbs) == 1 else {
+                        guard MLDSA${parameter_set}_parse_public_key(&self.key, &cbs) == 1 else {
                             throw CryptoKitError.internalBoringSSLError()
                         }
                     }
@@ -284,10 +278,10 @@ extension MLDSA${parameter_set} {
             var rawRepresentation: Data {
                 var cbb = CBB()
                 // The following BoringSSL functions can only fail on allocation failure, which we define as impossible.
-                CCryptoBoringSSL_CBB_init(&cbb, MLDSA${parameter_set}.InternalPublicKey.Backing.byteCount)
-                defer { CCryptoBoringSSL_CBB_cleanup(&cbb) }
-                CCryptoBoringSSL_MLDSA${parameter_set}_marshal_public_key(&cbb, &self.key)
-                return Data(bytes: CCryptoBoringSSL_CBB_data(&cbb), count: CCryptoBoringSSL_CBB_len(&cbb))
+                CBB_init(&cbb, MLDSA${parameter_set}.InternalPublicKey.Backing.byteCount)
+                defer { CBB_cleanup(&cbb) }
+                MLDSA${parameter_set}_marshal_public_key(&cbb, &self.key)
+                return Data(bytes: CBB_data(&cbb), count: CBB_len(&cbb))
             }
 
             /// Verify a signature for the given data.
@@ -309,7 +303,7 @@ extension MLDSA${parameter_set} {
                     let dataBytes: ContiguousBytes = data.regions.count == 1 ? data.regions.first! : Array(data)
                     let rc: CInt = dataBytes.withUnsafeBytes { dataPtr in
                         context.withUnsafeBytes { contextPtr in
-                            CCryptoBoringSSL_MLDSA${parameter_set}_verify(
+                            MLDSA${parameter_set}_verify(
                                 &self.key,
                                 signaturePtr.baseAddress,
                                 signaturePtr.count,

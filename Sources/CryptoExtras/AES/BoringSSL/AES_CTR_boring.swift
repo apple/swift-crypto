@@ -59,13 +59,13 @@ enum OpenSSLAESCTRImpl {
                     withUnsafeMutableBytes(of: &ecountBytes) { ecountBufferPtr in
                         var key = AES_KEY()
                         precondition(
-                            CCryptoBoringSSL_AES_set_encrypt_key(
+                            AES_set_encrypt_key(
                                 keyBufferPtr.baseAddress,
                                 UInt32(keyBufferPtr.count * 8),
                                 &key
                             ) == 0
                         )
-                        CCryptoBoringSSL_AES_ctr128_encrypt(
+                        AES_ctr128_encrypt(
                             plaintextBufferPtr.baseAddress,
                             ciphertextBufferPtr.baseAddress,
                             plaintextBufferPtr.count,

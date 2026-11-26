@@ -61,14 +61,14 @@ struct OpenSSLXWingPublicKeyImpl: Sendable {
                     let rc: CInt
 
                     if let entropy {
-                        rc = CCryptoBoringSSL_XWING_encap_external_entropy(
+                        rc = XWING_encap_external_entropy(
                             ciphertextBuffer.baseAddress,
                             sharedSecretBuffer.baseAddress,
                             publicKeyBuffer.baseAddress,
                             entropy
                         )
                     } else {
-                        rc = CCryptoBoringSSL_XWING_encap(
+                        rc = XWING_encap(
                             ciphertextBuffer.baseAddress,
                             sharedSecretBuffer.baseAddress,
                             publicKeyBuffer.baseAddress
@@ -142,7 +142,7 @@ extension OpenSSLXWingPrivateKeyImpl {
         init() throws {
             self.privateKey = .init()
             try withUnsafeTemporaryAllocation(byteCount: Int(XWING_PUBLIC_KEY_BYTES), alignment: 1) {
-                let rc = CCryptoBoringSSL_XWING_generate_key($0.baseAddress, &self.privateKey)
+                let rc = XWING_generate_key($0.baseAddress, &self.privateKey)
                 if rc != 1 {
                     throw CryptoKitError.internalBoringSSLError()
                 }
@@ -161,9 +161,9 @@ extension OpenSSLXWingPrivateKeyImpl {
                 let publicKeyBytes = UnsafeRawBufferPointer(rebasing: ptr.suffix(Int(XWING_PUBLIC_KEY_BYTES)))
 
                 var cbs = CBS()
-                CCryptoBoringSSL_CBS_init(&cbs, privateKeyBytes.baseAddress, privateKeyBytes.count)
+                CBS_init(&cbs, privateKeyBytes.baseAddress, privateKeyBytes.count)
 
-                let rc = CCryptoBoringSSL_XWING_parse_private_key(&self.privateKey, &cbs)
+                let rc = XWING_parse_private_key(&self.privateKey, &cbs)
                 guard rc == 1 else {
                     throw CryptoKitError.internalBoringSSLError()
                 }
@@ -185,9 +185,9 @@ extension OpenSSLXWingPrivateKeyImpl {
                 }
 
                 var cbs = CBS()
-                CCryptoBoringSSL_CBS_init(&cbs, privateKeyBytes.baseAddress, privateKeyBytes.count)
+                CBS_init(&cbs, privateKeyBytes.baseAddress, privateKeyBytes.count)
 
-                let rc = CCryptoBoringSSL_XWING_parse_private_key(&self.privateKey, &cbs)
+                let rc = XWING_parse_private_key(&self.privateKey, &cbs)
                 guard rc == 1 else {
                     throw CryptoKitError.internalBoringSSLError()
                 }
@@ -201,10 +201,10 @@ extension OpenSSLXWingPrivateKeyImpl {
         var seedRepresentation: Data {
             withUnsafeTemporaryAllocation(byteCount: Int(XWING_PRIVATE_KEY_BYTES), alignment: 1) {
                 var cbb = CBB()
-                CCryptoBoringSSL_CBB_init_fixed(&cbb, $0.baseAddress, $0.count)
-                let rc = CCryptoBoringSSL_XWING_marshal_private_key(&cbb, &self.privateKey)
+                CBB_init_fixed(&cbb, $0.baseAddress, $0.count)
+                let rc = XWING_marshal_private_key(&cbb, &self.privateKey)
                 precondition(rc == 1)
-                return Data($0.prefix(CCryptoBoringSSL_CBB_len(&cbb)))
+                return Data($0.prefix(CBB_len(&cbb)))
             }
         }
 
@@ -222,7 +222,7 @@ extension OpenSSLXWingPrivateKeyImpl {
 
         var publicKey: Data {
             withUnsafeTemporaryAllocation(byteCount: Int(XWING_PUBLIC_KEY_BYTES), alignment: 1) {
-                let rc = CCryptoBoringSSL_XWING_public_from_private($0.baseAddress, &self.privateKey)
+                let rc = XWING_public_from_private($0.baseAddress, &self.privateKey)
                 precondition(rc == 1)
                 return Data($0)
             }
@@ -230,7 +230,7 @@ extension OpenSSLXWingPrivateKeyImpl {
 
         private var publicKeyDigest: SHA3_256Digest {
             withUnsafeTemporaryAllocation(byteCount: Int(XWING_PUBLIC_KEY_BYTES), alignment: 1) {
-                let rc = CCryptoBoringSSL_XWING_public_from_private($0.baseAddress, &self.privateKey)
+                let rc = XWING_public_from_private($0.baseAddress, &self.privateKey)
                 precondition(rc == 1)
                 return SHA3_256.hash(bufferPointer: UnsafeRawBufferPointer($0))
             }
@@ -249,7 +249,7 @@ extension OpenSSLXWingPrivateKeyImpl {
                 sharedSecretBytes,
                 count in
                 try encapsulated.withUnsafeBytes { encapsulatedSecretBytes in
-                    let rc = CCryptoBoringSSL_XWING_decap(
+                    let rc = XWING_decap(
                         sharedSecretBytes.baseAddress,
                         encapsulatedSecretBytes.baseAddress,
                         &self.privateKey

@@ -61,12 +61,12 @@ extension ArbitraryPrecisionInteger {
 
         init() {
             self._backing = BIGNUM()
-            CCryptoBoringSSL_BN_init(&self._backing)
+            BN_init(&self._backing)
         }
 
         init(copying original: UnsafePointer<BIGNUM>) throws {
             self._backing = BIGNUM()
-            guard CCryptoBoringSSL_BN_copy(&self._backing, original) != nil else {
+            guard BN_copy(&self._backing, original) != nil else {
                 throw CryptoBoringWrapperError.internalBoringSSLError()
             }
         }
@@ -75,7 +75,7 @@ extension ArbitraryPrecisionInteger {
             self._backing = BIGNUM()
 
             try original.withUnsafeMutableBignumPointer { bnPtr in
-                guard CCryptoBoringSSL_BN_copy(&self._backing, bnPtr) != nil else {
+                guard BN_copy(&self._backing, bnPtr) != nil else {
                     throw CryptoBoringWrapperError.internalBoringSSLError()
                 }
             }
@@ -83,16 +83,16 @@ extension ArbitraryPrecisionInteger {
 
         init(_ value: Int64) {
             self._backing = BIGNUM()
-            let rc = CCryptoBoringSSL_BN_set_u64(&self._backing, value.magnitude)
+            let rc = BN_set_u64(&self._backing, value.magnitude)
             precondition(rc == 1, "Unable to allocate memory for new ArbitraryPrecisionInteger")
 
             if value < 0 {
-                CCryptoBoringSSL_BN_set_negative(&self._backing, 1)
+                BN_set_negative(&self._backing, 1)
             }
         }
 
         deinit {
-            CCryptoBoringSSL_BN_clear_free(&self._backing)
+            BN_clear_free(&self._backing)
         }
     }
 }
@@ -121,7 +121,7 @@ extension ArbitraryPrecisionInteger.BackingStorage {
         self.init()
 
         let rc: UnsafeMutablePointer<BIGNUM>? = bytes.withUnsafeBytes { bytesPointer in
-            CCryptoBoringSSL_BN_bin2bn(
+            BN_bin2bn(
                 bytesPointer.baseAddress,
                 bytesPointer.count,
                 &self._backing
@@ -141,7 +141,7 @@ extension ArbitraryPrecisionInteger.BackingStorage {
                 var backingPtr: UnsafeMutablePointer<BIGNUM>? = backingPtr
                 try withUnsafeMutablePointer(to: &backingPtr) { backingPtrPtr in
                     /// `BN_hex2bin` returns the number of bytes of `in` processed or zero on error.
-                    guard CCryptoBoringSSL_BN_hex2bn(backingPtrPtr, hexStringPtr) == hexString.count else {
+                    guard BN_hex2bn(backingPtrPtr, hexStringPtr) == hexString.count else {
                         throw CryptoBoringWrapperError.incorrectParameterSize
                     }
                 }
@@ -199,7 +199,7 @@ extension ArbitraryPrecisionInteger {
     ) -> CInt {
         lhs.withUnsafeBignumPointer { lhsPtr in
             rhs.withUnsafeBignumPointer { rhsPtr in
-                CCryptoBoringSSL_BN_cmp(lhsPtr, rhsPtr)
+                BN_cmp(lhsPtr, rhsPtr)
             }
         }
     }
@@ -207,7 +207,7 @@ extension ArbitraryPrecisionInteger {
     // This lets us check the sign of an ArbitraryPrecisionInteger.
     @usableFromInline var _positive: Bool {
         self.withUnsafeBignumPointer {
-            CCryptoBoringSSL_BN_is_negative($0) == 0
+            BN_is_negative($0) == 0
         }
     }
 
@@ -217,7 +217,7 @@ extension ArbitraryPrecisionInteger {
         let rc = result.withUnsafeMutableBignumPointer { resultPtr in
             self.withUnsafeBignumPointer { selfPtr in
                 ArbitraryPrecisionInteger.withUnsafeBN_CTX { bnCtx in
-                    CCryptoBoringSSL_BN_sqr(resultPtr, selfPtr, bnCtx)
+                    BN_sqr(resultPtr, selfPtr, bnCtx)
                 }
             }
         }
@@ -231,7 +231,7 @@ extension ArbitraryPrecisionInteger {
         let rc = result.withUnsafeMutableBignumPointer { resultPtr in
             self.withUnsafeBignumPointer { selfPtr in
                 ArbitraryPrecisionInteger.withUnsafeBN_CTX { bnCtx in
-                    CCryptoBoringSSL_BN_sqrt(resultPtr, selfPtr, bnCtx)
+                    BN_sqrt(resultPtr, selfPtr, bnCtx)
                 }
             }
         }
@@ -245,7 +245,7 @@ extension ArbitraryPrecisionInteger {
     @usableFromInline
     package var byteCount: Int {
         self._backing.withUnsafeBignumPointer {
-            Int(CCryptoBoringSSL_BN_num_bytes($0))
+            Int(BN_num_bytes($0))
         }
     }
 
@@ -253,9 +253,9 @@ extension ArbitraryPrecisionInteger {
     private static func withUnsafeBN_CTX<T>(_ body: (OpaquePointer) throws -> T) rethrows -> T {
         // We force unwrap here because this call can only fail if the allocator is broken, and if
         // the allocator fails we don't have long to live anyway.
-        let bnCtx = CCryptoBoringSSL_BN_CTX_new()!
+        let bnCtx = BN_CTX_new()!
         defer {
-            CCryptoBoringSSL_BN_CTX_free(bnCtx)
+            BN_CTX_free(bnCtx)
         }
 
         return try body(bnCtx)
@@ -323,7 +323,7 @@ extension ArbitraryPrecisionInteger: AdditiveArithmetic {
         let rc = result.withUnsafeMutableBignumPointer { resultPtr in
             lhs.withUnsafeBignumPointer { lhsPtr in
                 rhs.withUnsafeBignumPointer { rhsPtr in
-                    CCryptoBoringSSL_BN_add(resultPtr, lhsPtr, rhsPtr)
+                    BN_add(resultPtr, lhsPtr, rhsPtr)
                 }
             }
         }
@@ -336,7 +336,7 @@ extension ArbitraryPrecisionInteger: AdditiveArithmetic {
     package static func += (lhs: inout ArbitraryPrecisionInteger, rhs: ArbitraryPrecisionInteger) {
         let rc = lhs.withUnsafeMutableBignumPointer { lhsPtr in
             rhs.withUnsafeBignumPointer { rhsPtr in
-                CCryptoBoringSSL_BN_add(lhsPtr, lhsPtr, rhsPtr)
+                BN_add(lhsPtr, lhsPtr, rhsPtr)
             }
         }
         precondition(rc == 1, "Unable to allocate memory for new ArbitraryPrecisionInteger")
@@ -354,7 +354,7 @@ extension ArbitraryPrecisionInteger: AdditiveArithmetic {
         let rc = result.withUnsafeMutableBignumPointer { resultPtr in
             lhs.withUnsafeBignumPointer { lhsPtr in
                 rhs.withUnsafeBignumPointer { rhsPtr in
-                    CCryptoBoringSSL_BN_sub(resultPtr, lhsPtr, rhsPtr)
+                    BN_sub(resultPtr, lhsPtr, rhsPtr)
                 }
             }
         }
@@ -367,7 +367,7 @@ extension ArbitraryPrecisionInteger: AdditiveArithmetic {
     package static func -= (lhs: inout ArbitraryPrecisionInteger, rhs: ArbitraryPrecisionInteger) {
         let rc = lhs.withUnsafeMutableBignumPointer { lhsPtr in
             rhs.withUnsafeBignumPointer { rhsPtr in
-                CCryptoBoringSSL_BN_sub(lhsPtr, lhsPtr, rhsPtr)
+                BN_sub(lhsPtr, lhsPtr, rhsPtr)
             }
         }
         precondition(rc == 1, "Unable to allocate memory for new ArbitraryPrecisionInteger")
@@ -391,7 +391,7 @@ extension ArbitraryPrecisionInteger: Numeric {
         var copy = self
         copy.withUnsafeMutableBignumPointer {
             // BN_set_negative is poorly named: it should be "BN_set_sign_bit", which we set to 0.
-            CCryptoBoringSSL_BN_set_negative($0, 0)
+            BN_set_negative($0, 0)
         }
         return copy
     }
@@ -409,7 +409,7 @@ extension ArbitraryPrecisionInteger: Numeric {
             lhs.withUnsafeBignumPointer { lhsPtr in
                 rhs.withUnsafeBignumPointer { rhsPtr in
                     ArbitraryPrecisionInteger.withUnsafeBN_CTX { bnCtx in
-                        CCryptoBoringSSL_BN_mul(resultPtr, lhsPtr, rhsPtr, bnCtx)
+                        BN_mul(resultPtr, lhsPtr, rhsPtr, bnCtx)
                     }
                 }
             }
@@ -424,7 +424,7 @@ extension ArbitraryPrecisionInteger: Numeric {
         let rc = lhs.withUnsafeMutableBignumPointer { lhsPtr in
             rhs.withUnsafeBignumPointer { rhsPtr in
                 ArbitraryPrecisionInteger.withUnsafeBN_CTX { bnCtx in
-                    CCryptoBoringSSL_BN_mul(lhsPtr, lhsPtr, rhsPtr, bnCtx)
+                    BN_mul(lhsPtr, lhsPtr, rhsPtr, bnCtx)
                 }
             }
         }
@@ -455,10 +455,10 @@ extension ArbitraryPrecisionInteger {
                 mod.withUnsafeBignumPointer { modPtr in
                     ArbitraryPrecisionInteger.withUnsafeBN_CTX { bnCtx in
                         if nonNegative {
-                            CCryptoBoringSSL_BN_nnmod(resultPtr, selfPtr, modPtr, bnCtx)
+                            BN_nnmod(resultPtr, selfPtr, modPtr, bnCtx)
                         } else {
                             // BN_mod is a C macro for BN_div with a nil quotient; call that directly.
-                            CCryptoBoringSSL_BN_div(nil, resultPtr, selfPtr, modPtr, bnCtx)
+                            BN_div(nil, resultPtr, selfPtr, modPtr, bnCtx)
                         }
                     }
                 }
@@ -477,7 +477,7 @@ extension ArbitraryPrecisionInteger {
             self.withUnsafeBignumPointer { selfPtr in
                 mod.withUnsafeBignumPointer { modPtr in
                     ArbitraryPrecisionInteger.withUnsafeBN_CTX { bnCtx in
-                        CCryptoBoringSSL_BN_mod_inverse(resultPtr, selfPtr, modPtr, bnCtx)
+                        BN_mod_inverse(resultPtr, selfPtr, modPtr, bnCtx)
                     }
                 }
             }
@@ -508,7 +508,7 @@ extension ArbitraryPrecisionInteger {
                 rhs.withUnsafeBignumPointer { rhsPtr in
                     modulus.withUnsafeBignumPointer { modulusPtr in
                         ArbitraryPrecisionInteger.withUnsafeBN_CTX { bnCtx in
-                            CCryptoBoringSSL_BN_mod_add(resultPtr, selfPtr, rhsPtr, modulusPtr, bnCtx)
+                            BN_mod_add(resultPtr, selfPtr, rhsPtr, modulusPtr, bnCtx)
                         }
                     }
                 }
@@ -532,7 +532,7 @@ extension ArbitraryPrecisionInteger {
                 rhs.withUnsafeBignumPointer { rhsPtr in
                     modulus.withUnsafeBignumPointer { modulusPtr in
                         ArbitraryPrecisionInteger.withUnsafeBN_CTX { bnCtx in
-                            CCryptoBoringSSL_BN_mod_sub(resultPtr, selfPtr, rhsPtr, modulusPtr, bnCtx)
+                            BN_mod_sub(resultPtr, selfPtr, rhsPtr, modulusPtr, bnCtx)
                         }
                     }
                 }
@@ -556,7 +556,7 @@ extension ArbitraryPrecisionInteger {
                 rhs.withUnsafeBignumPointer { rhsPtr in
                     modulus.withUnsafeBignumPointer { modulusPtr in
                         ArbitraryPrecisionInteger.withUnsafeBN_CTX { bnCtx in
-                            CCryptoBoringSSL_BN_mod_mul(resultPtr, selfPtr, rhsPtr, modulusPtr, bnCtx)
+                            BN_mod_mul(resultPtr, selfPtr, rhsPtr, modulusPtr, bnCtx)
                         }
                     }
                 }
@@ -577,7 +577,7 @@ extension ArbitraryPrecisionInteger: SignedNumeric {
         let signBit: CInt = self._positive ? 1 : 0
 
         self.withUnsafeMutableBignumPointer {
-            CCryptoBoringSSL_BN_set_negative($0, signBit)
+            BN_set_negative($0, signBit)
         }
     }
 }
@@ -589,7 +589,7 @@ extension ArbitraryPrecisionInteger {
     @usableFromInline
     package var trailingZeroBitCount: Int32 {
         self.withUnsafeBignumPointer {
-            CCryptoBoringSSL_BN_count_low_zero_bits($0)
+            BN_count_low_zero_bits($0)
         }
     }
 
@@ -607,7 +607,7 @@ extension ArbitraryPrecisionInteger {
                 a.withUnsafeBignumPointer { aPtr in
                     b.withUnsafeBignumPointer { bPtr in
                         ArbitraryPrecisionInteger.withUnsafeBN_CTX { bnCtx in
-                            CCryptoBoringSSL_BN_gcd(resultPtr, aPtr, bPtr, bnCtx)
+                            BN_gcd(resultPtr, aPtr, bPtr, bnCtx)
                         }
                     }
                 }
@@ -636,7 +636,7 @@ extension ArbitraryPrecisionInteger {
         guard
             result.withUnsafeMutableBignumPointer({ resultPtr in
                 exclusiveMax.withUnsafeBignumPointer { exclusiveMaxPtr in
-                    CCryptoBoringSSL_BN_rand_range_ex(resultPtr, BN_ULONG(inclusiveMin), exclusiveMaxPtr)
+                    BN_rand_range_ex(resultPtr, BN_ULONG(inclusiveMin), exclusiveMaxPtr)
                 }
             }) == 1
         else {
@@ -652,7 +652,7 @@ extension ArbitraryPrecisionInteger {
 
         let rc = result.withUnsafeMutableBignumPointer { resultPtr in
             lhs.withUnsafeBignumPointer { lhsPtr in
-                CCryptoBoringSSL_BN_rshift(resultPtr, lhsPtr, rhs)
+                BN_rshift(resultPtr, lhsPtr, rhs)
             }
         }
 
@@ -674,7 +674,7 @@ extension ArbitraryPrecisionInteger {
             lhs.withUnsafeBignumPointer { lhsPtr in
                 rhs.withUnsafeBignumPointer { rhsPtr in
                     ArbitraryPrecisionInteger.withUnsafeBN_CTX { bnCtx in
-                        CCryptoBoringSSL_BN_div(resultPtr, nil, lhsPtr, rhsPtr, bnCtx)
+                        BN_div(resultPtr, nil, lhsPtr, rhsPtr, bnCtx)
                     }
                 }
             }
@@ -687,7 +687,7 @@ extension ArbitraryPrecisionInteger {
     @usableFromInline
     package var isEven: Bool {
         self.withUnsafeBignumPointer {
-            CCryptoBoringSSL_BN_is_odd($0) == 0
+            BN_is_odd($0) == 0
         }
     }
 }
@@ -717,7 +717,7 @@ extension Data {
             assert(bytesPtr.count == byteCount)
 
             return integer.withUnsafeBignumPointer { bnPtr in
-                CCryptoBoringSSL_BN_bn2bin(bnPtr, bytesPtr.baseAddress!)
+                BN_bn2bin(bnPtr, bytesPtr.baseAddress!)
             }
         }
 
@@ -737,15 +737,15 @@ extension Data {
 extension ArbitraryPrecisionInteger: CustomDebugStringConvertible {
     @usableFromInline
     package var debugDescription: String {
-        guard let bio = CCryptoBoringSSL_BIO_new(CCryptoBoringSSL_BIO_s_mem()) else {
+        guard let bio = BIO_new(BIO_s_mem()) else {
             return "ArbitraryPrecisionInteger: (error generating representation)"
         }
         defer {
-            CCryptoBoringSSL_BIO_free(bio)
+            BIO_free(bio)
         }
 
         let rc = self.withUnsafeBignumPointer {
-            CCryptoBoringSSL_BN_print(bio, $0)
+            BN_print(bio, $0)
         }
         guard rc == 1 else {
             return "ArbitraryPrecisionInteger: (error generating representation)"
@@ -754,7 +754,7 @@ extension ArbitraryPrecisionInteger: CustomDebugStringConvertible {
         var stringPointer: UnsafePointer<UInt8>?
         var length: Int = 0
 
-        guard CCryptoBoringSSL_BIO_mem_contents(bio, &stringPointer, &length) == 1 else {
+        guard BIO_mem_contents(bio, &stringPointer, &length) == 1 else {
             return "ArbitraryPrecisionInteger: (error generating representation)"
         }
 

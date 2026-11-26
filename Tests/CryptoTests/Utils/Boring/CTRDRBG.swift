@@ -31,7 +31,7 @@ final class Drbg {
             throw CryptoKitError.incorrectParameterSize
         }
         self.state = seed.withUnsafeBytes {
-            CCryptoBoringSSL_CTR_DRBG_new($0.baseAddress, nil, 0)!
+            CTR_DRBG_new($0.baseAddress, nil, 0)!
         }
     }
 
@@ -42,7 +42,7 @@ final class Drbg {
 
         precondition(count <= buffer.count)
 
-        let rc = CCryptoBoringSSL_CTR_DRBG_generate(
+        let rc = CTR_DRBG_generate(
             self.state,
             buffer.baseAddress,
             buffer.count,

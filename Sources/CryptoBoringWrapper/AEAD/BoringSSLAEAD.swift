@@ -50,7 +50,7 @@ extension BoringSSLAEAD {
             let rc: CInt = key.withUnsafeBytes { keyPointer in
                 withUnsafeMutablePointer(to: &self.context) { contextPointer in
                     // Create the AEAD context with a default tag length using the given key.
-                    CCryptoBoringSSL_EVP_AEAD_CTX_init(
+                    EVP_AEAD_CTX_init(
                         contextPointer,
                         cipher.boringSSLCipher,
                         keyPointer.baseAddress,
@@ -68,7 +68,7 @@ extension BoringSSLAEAD {
 
         deinit {
             withUnsafeMutablePointer(to: &self.context) { contextPointer in
-                CCryptoBoringSSL_EVP_AEAD_CTX_cleanup(contextPointer)
+                EVP_AEAD_CTX_cleanup(contextPointer)
             }
         }
     }
@@ -163,7 +163,7 @@ extension BoringSSLAEAD.AEADContext {
         tag: inout OutputRawSpan
     ) throws {
         // BoringSSL writes up to (EVP_AEAD_max_overhead + extra_in_len) bytes. We use zero extra_in_len.
-        let maxTagByteCount = CCryptoBoringSSL_EVP_AEAD_max_overhead(self.context.aead)
+        let maxTagByteCount = EVP_AEAD_max_overhead(self.context.aead)
         precondition(tag.freeCapacity >= maxTagByteCount)
 
         try withUnsafeMutablePointer(to: &self.context) { contextPointer in
@@ -176,7 +176,7 @@ extension BoringSSLAEAD.AEADContext {
                     try authenticatedData.withUnsafeBytes { authenticatedDataBuffer in
                         try nonce.withUnsafeBytes { nonceBuffer in
                             guard
-                                CCryptoBoringSSL_EVP_AEAD_CTX_seal_scatter(
+                                EVP_AEAD_CTX_seal_scatter(
                                     contextPointer,
                                     messageBuffer.baseAddress,
                                     tagBuffer.baseAddress! + tagInitializedCount,
@@ -215,7 +215,7 @@ extension BoringSSLAEAD.AEADContext {
         tag: inout OutputRawSpan,
     ) throws {
         // BoringSSL writes up to (EVP_AEAD_max_overhead + extra_in_len) bytes. We use zero extra_in_len.
-        let maxTagByteCount = CCryptoBoringSSL_EVP_AEAD_max_overhead(self.context.aead)
+        let maxTagByteCount = EVP_AEAD_max_overhead(self.context.aead)
         precondition(tag.freeCapacity >= maxTagByteCount)
         precondition(output.freeCapacity >= message.byteCount)
 
@@ -229,7 +229,7 @@ extension BoringSSLAEAD.AEADContext {
                         try authenticatedData.withUnsafeBytes { authenticatedDataBuffer in
                             try nonce.withUnsafeBytes { nonceBuffer in
                                 guard
-                                    CCryptoBoringSSL_EVP_AEAD_CTX_seal_scatter(
+                                    EVP_AEAD_CTX_seal_scatter(
                                         contextPointer,
                                         outputBuffer.baseAddress?.advanced(by: outputInitializedCount),
                                         tagBuffer.baseAddress! + tagInitializedCount,
@@ -265,7 +265,7 @@ extension BoringSSLAEAD.AEADContext {
         nonce: RawSpan,
         authenticatedData: RawSpan
     ) throws -> Data {
-        let tagByteCount = CCryptoBoringSSL_EVP_AEAD_max_overhead(self.context.aead)
+        let tagByteCount = EVP_AEAD_max_overhead(self.context.aead)
 
         // Form the combined represention of a sealed box with nonce + plaintext + tag.
         var combined = Data()
@@ -373,7 +373,7 @@ extension BoringSSLAEAD.AEADContext {
                 nonce.withUnsafeBytes { nonceBuffer in
                     tag.withUnsafeBytes { tagBuffer in
                         authenticatedData.withUnsafeBytes { adBuffer in
-                            CCryptoBoringSSL_EVP_AEAD_CTX_open_gather(
+                            EVP_AEAD_CTX_open_gather(
                                 contextPointer,
                                 messageBuffer.baseAddress,
                                 nonceBuffer.baseAddress,
@@ -417,7 +417,7 @@ extension BoringSSLAEAD.AEADContext {
                         try tag.withUnsafeBytes { tagBuffer in
                             try authenticatedData.withUnsafeBytes { authenticatedDataBuffer in
                                 guard
-                                    CCryptoBoringSSL_EVP_AEAD_CTX_open_gather(
+                                    EVP_AEAD_CTX_open_gather(
                                         contextPointer,
                                         outputBuffer.baseAddress?.advanced(by: outputInitializedCount),
                                         nonceBuffer.baseAddress,
@@ -530,7 +530,7 @@ extension BoringSSLAEAD.AEADContext {
 
         var writtenBytes = 0
         let rc = withUnsafePointer(to: &self.context) { contextPointer in
-            CCryptoBoringSSL_EVP_AEAD_CTX_open(
+            EVP_AEAD_CTX_open(
                 contextPointer,
                 outputBuffer.baseAddress,
                 &writtenBytes,
@@ -567,17 +567,17 @@ extension BoringSSLAEAD {
     var boringSSLCipher: OpaquePointer {
         switch self {
         case .aes128gcm:
-            return CCryptoBoringSSL_EVP_aead_aes_128_gcm()
+            return EVP_aead_aes_128_gcm()
         case .aes192gcm:
-            return CCryptoBoringSSL_EVP_aead_aes_192_gcm()
+            return EVP_aead_aes_192_gcm()
         case .aes256gcm:
-            return CCryptoBoringSSL_EVP_aead_aes_256_gcm()
+            return EVP_aead_aes_256_gcm()
         case .aes128gcmsiv:
-            return CCryptoBoringSSL_EVP_aead_aes_128_gcm_siv()
+            return EVP_aead_aes_128_gcm_siv()
         case .aes256gcmsiv:
-            return CCryptoBoringSSL_EVP_aead_aes_256_gcm_siv()
+            return EVP_aead_aes_256_gcm_siv()
         case .chacha20:
-            return CCryptoBoringSSL_EVP_aead_chacha20_poly1305()
+            return EVP_aead_chacha20_poly1305()
         }
     }
 }

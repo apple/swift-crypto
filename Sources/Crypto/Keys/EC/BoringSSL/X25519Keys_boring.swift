@@ -75,7 +75,7 @@ extension Curve25519.KeyAgreement {
                 publicKey.withUnsafeMutableBytes { publicKeyBytes in
                     precondition(publicKeyBytes.count >= Curve25519.KeyAgreement.keySizeBytes)
                     precondition(privateKeyBytes.count >= Curve25519.KeyAgreement.keySizeBytes)
-                    CCryptoBoringSSL_X25519_keypair(
+                    X25519_keypair(
                         publicKeyBytes.baseAddress,
                         privateKeyBytes.baseAddress
                     )
@@ -103,7 +103,7 @@ extension Curve25519.KeyAgreement {
                     publicKeyBytes,
                     publicKeySize in
                     precondition(publicKeyBytes.count >= Curve25519.KeyAgreement.keySizeBytes)
-                    CCryptoBoringSSL_X25519_public_from_private(
+                    X25519_public_from_private(
                         publicKeyBytes.baseAddress,
                         privatePointer.baseAddress
                     )
@@ -136,7 +136,7 @@ extension Curve25519.KeyAgreement {
                     // BoringSSL returns 0 when the peer's public key has low order, which makes the shared secret
                     // the weak all-zero value. CryptoKit rejects that key agreement, so we do too.
                     guard
-                        CCryptoBoringSSL_X25519(
+                        X25519(
                             secretPointer.baseAddress,
                             privateKeyPointer.baseAddress,
                             publicKeyShare.keyBytes
