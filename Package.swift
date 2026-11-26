@@ -67,9 +67,6 @@ let package = Package(
         // Kept for backward compatibility
         .library(name: "_CryptoExtras", targets: ["_CryptoExtras"]),
         .library(name: "CryptoExtras", targets: ["CryptoExtras"]),
-        /* This target is used only for symbol mangling. It's added and removed automatically because it emits build warnings. MANGLE_START
-            .library(name: "CCryptoBoringSSL", type: .static, targets: ["CCryptoBoringSSL"]),
-            MANGLE_END */
     ],
     dependencies: [
         // Dependencies are added below so that they can be switched between local and absolute URLs

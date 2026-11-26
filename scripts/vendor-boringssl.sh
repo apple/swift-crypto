@@ -42,99 +42,21 @@ set -eou pipefail
 
 HERE=$(pwd)
 DSTROOT=Sources/CCryptoBoringSSL
-TMPDIR=$(mktemp -d /tmp/.workingXXXXXX)
-SRCROOT="${TMPDIR}/src/boringssl.googlesource.com/boringssl"
+WORKDIR=$(mktemp -d /tmp/.workingXXXXXX)
+SRCROOT="${WORKDIR}/src/boringssl.googlesource.com/boringssl"
 
 # BoringSSL revision can be passed as the first argument to this script.
 if [ "$#" -gt 0 ]; then
     BORINGSSL_REVISION="$1"
 fi
 
-# This function namespaces the awkward inline functions declared in OpenSSL
-# and BoringSSL.
-function namespace_inlines {
-    # Pull out all STACK_OF functions.
-    STACKS=$(grep --no-filename -rE -e "DEFINE_(SPECIAL_)?STACK_OF\([A-Z_0-9a-z]+\)" -e "DEFINE_NAMED_STACK_OF\([A-Z_0-9a-z]+, +[A-Z_0-9a-z:]+\)" "$1/"* | grep -v '//' | grep -v '#' | gsed -e 's/DEFINE_\(SPECIAL_\)\?STACK_OF(\(.*\))/\2/' -e 's/DEFINE_NAMED_STACK_OF(\(.*\), .*)/\1/')
-    STACK_FUNCTIONS=("call_free_func" "call_copy_func" "call_cmp_func" "new" "new_null" "num" "zero" "value" "set" "free" "pop_free" "insert" "delete" "delete_ptr" "find" "shift" "push" "pop" "dup" "sort" "is_sorted" "set_cmp_func" "deep_copy" "delete_if")
-
-    for s in $STACKS; do
-        for f in "${STACK_FUNCTIONS[@]}"; do
-            echo "#define sk_${s}_${f} BORINGSSL_ADD_PREFIX(BORINGSSL_PREFIX, sk_${s}_${f})" >> "$1/include/openssl/boringssl_prefix_symbols.h"
-        done
-    done
-
-    # Now pull out all LHASH_OF functions.
-    LHASHES=$(grep --no-filename -rE "DEFINE_LHASH_OF\([A-Z_0-9a-z]+\)" "$1/"* | grep -v '//' | grep -v '#' | grep -v '\\$' | gsed 's/DEFINE_LHASH_OF(\(.*\))/\1/')
-    LHASH_FUNCTIONS=("call_cmp_func" "call_hash_func" "new" "free" "num_items" "retrieve" "call_cmp_key" "retrieve_key" "insert" "delete" "call_doall" "call_doall_arg" "doall" "doall_arg")
-
-    for l in $LHASHES; do
-        for f in "${LHASH_FUNCTIONS[@]}"; do
-            echo "#define lh_${l}_${f} BORINGSSL_ADD_PREFIX(BORINGSSL_PREFIX, lh_${l}_${f})" >> "$1/include/openssl/boringssl_prefix_symbols.h"
-        done
-    done
-}
-
-
 # This function handles mangling the symbols in BoringSSL.
+#
+# BoringSSL now does most of this itself: it ships pre-generated prefixing
+# headers (prefix_symbols.h and friends) that are activated by defining
+# BORINGSSL_PREFIX, and BSSL_NAMESPACE_BEGIN puts all C++ into an inline
+# namespace named after the prefix. So all we need to do is define the prefix.
 function mangle_symbols {
-    echo "GENERATING mangled symbol list"
-    (
-        # We need a .a: may as well get SwiftPM to give it to us.
-        # Temporarily enable the product we need.
-        $sed -i -e 's/MANGLE_START/MANGLE_START*\//' -e 's/MANGLE_END/\/*MANGLE_END/' "${HERE}/Package.swift"
-
-        export GOPATH="${TMPDIR}"
-
-        # Begin by building for macOS. We build for two target triples, Intel
-        # and Apple Silicon.
-        swift build --triple "x86_64-apple-macosx" --product CCryptoBoringSSL
-        swift build --triple "arm64-apple-macosx" --product CCryptoBoringSSL
-        (
-            cd "${SRCROOT}"
-            go mod tidy -modcacherw
-            go run "util/read_symbols.go" -out "${TMPDIR}/symbols-macOS-intel.txt" "${HERE}/.build/x86_64-apple-macosx/debug/libCCryptoBoringSSL.a"
-            go run "util/read_symbols.go" -out "${TMPDIR}/symbols-macOS-as.txt" "${HERE}/.build/arm64-apple-macosx/debug/libCCryptoBoringSSL.a"
-        )
-
-        # Now build for iOS. We use xcodebuild for this because SwiftPM doesn't
-        # meaningfully support it. Unfortunately we must archive ourselves.
-        xcodebuild -sdk iphoneos -scheme CCryptoBoringSSL -derivedDataPath "${TMPDIR}/iphoneos-deriveddata" -destination generic/platform=iOS
-        ar -r "${TMPDIR}/libCCryptoBoringSSL-ios.a" "${TMPDIR}/iphoneos-deriveddata/Build/Products/Debug-iphoneos/CCryptoBoringSSL.o"
-        (
-            cd "${SRCROOT}"
-            go run "util/read_symbols.go" -out "${TMPDIR}/symbols-iOS.txt" "${TMPDIR}/libCCryptoBoringSSL-ios.a"
-        )
-
-        # Now cross compile for our targets.
-        # NOTE: This requires running the `generate-linux-sdks.sh` script first to generate the Swift SDKs.
-        swift build --swift-sdk 6.1.2-RELEASE_ubuntu_noble_x86_64 --product CCryptoBoringSSL
-        swift build --swift-sdk 6.1.2-RELEASE_ubuntu_noble_aarch64 --product CCryptoBoringSSL
-        swift build --swift-sdk 6.1.2-RELEASE_ubuntu_noble_armv7 --product CCryptoBoringSSL
-
-        # Now we need to generate symbol mangles for Linux. We can do this in
-        # one go for all of them.
-        (
-            cd "${SRCROOT}"
-            go run "util/read_symbols.go" -obj-file-format elf -out "${TMPDIR}/symbols-linux-all.txt" "${HERE}"/.build/*-unknown-linux-*/debug/libCCryptoBoringSSL.a
-        )
-
-        # Now we concatenate all the symbols together and uniquify it. At this stage remove anything that
-        # already has CCryptoBoringSSL in it, as those are namespaced by nature.
-        cat "${TMPDIR}"/symbols-*.txt | sort | uniq | grep -v "CCryptoBoringSSL" > "${TMPDIR}/symbols.txt"
-
-        # Use this as the input to the mangle.
-        (
-            cd "${SRCROOT}"
-            go run "util/make_prefix_headers.go" -out "${HERE}/${DSTROOT}/include/openssl" "${TMPDIR}/symbols.txt"
-        )
-
-        # Remove the product, as we no longer need it.
-        $sed -i -e 's/MANGLE_START\*\//MANGLE_START/' -e 's/\/\*MANGLE_END/MANGLE_END/' "${HERE}/Package.swift"
-    )
-
-    # Now remove any weird symbols that got in and would emit warnings.
-    $sed -i -e '/#define .*\..*/d' "${DSTROOT}"/include/openssl/boringssl_prefix_symbols*.h
-
     # Now edit the headers again to add the symbol mangling.
     echo "ADDING symbol mangling"
     perl -pi -e '$_ .= qq(\n#define BORINGSSL_PREFIX CCryptoBoringSSL\n) if /#define OPENSSL_HEADER_BASE_H/' "$DSTROOT/include/openssl/base.h"
@@ -144,35 +66,6 @@ function mangle_symbols {
     do
         $sed -i '1 i #define BORINGSSL_PREFIX CCryptoBoringSSL' "$assembly_file"
     done
-    namespace_inlines "$DSTROOT"
-}
-
-function mangle_cpp_structures {
-    echo "MANGLING C++ structures"
-    (
-        # We need a .a: may as well get SwiftPM to give it to us.
-        # Temporarily enable the product we need.
-        $sed -i -e 's/MANGLE_START/MANGLE_START*\//' -e 's/MANGLE_END/\/*MANGLE_END/' "${HERE}/Package.swift"
-
-        # Build for macOS.
-        swift build --product CCryptoBoringSSL
-
-        # Woah, this is a hell of a command! What does it do?
-        #
-        # The nm command grabs all global defined symbols. We then run the C++ demangler over them and look for methods with '::' in them:
-        # these are C++ methods. We then exclude any that contain CCryptoBoringSSL (as those are already namespaced!) and any that contain swift
-        # (as those were put there by the Swift runtime, not us). This gives us a list of symbols. The following cut command
-        # grabs the type name from each of those (the bit preceding the '::'). Then, we sort and uniqify that list.
-        # Finally, we remove any symbol that ends in std. This gives us all the structures that need to be renamed.
-        structures=$(nm -gUj "$(swift build --show-bin-path)/libCCryptoBoringSSL.a" | c++filt | grep "::" | grep -v -e "CCryptoBoringSSL" -e "swift" | cut -d : -f1 | grep -v "std$" | $sed -E -e 's/([^<>]*)(<[^<>]*>)?/\1/' | sort | uniq)
-
-        for struct in ${structures}; do
-            echo "#define ${struct} BORINGSSL_ADD_PREFIX(BORINGSSL_PREFIX, ${struct})" >> "${DSTROOT}/include/CCryptoBoringSSL_boringssl_prefix_symbols.h"
-        done
-
-        # Remove the product, as we no longer need it.
-        $sed -i -e 's/MANGLE_START\*\//MANGLE_START/' -e 's/\/\*MANGLE_END/MANGLE_END/' "${HERE}/Package.swift"
-    )
 }
 
 case "$(uname -s)" in
@@ -289,11 +182,6 @@ echo "DISABLING assembly on x86 Windows"
 
 )
 
-# Unfortunately, this patch for an upstream bug which incorrectly leaves C symbol using C++ mangling must be
-# applied before we mangle symbols, so we can't place it with the others below.
-echo "PATCHING BoringSSL (early)"
-git apply "${HERE}/scripts/patch-3-missing-extern-c.patch"
-
 mangle_symbols
 
 echo "RENAMING header files"
@@ -339,8 +227,6 @@ echo "PROTECTING against executable stacks"
     find . -name "*.S" | xargs $sed -i '$ a #if defined(__linux__) && defined(__ELF__)\n.section .note.GNU-stack,"",%progbits\n#endif\n'
 )
 
-mangle_cpp_structures
-
 # We need BoringSSL to be modularised
 echo "MODULARISING BoringSSL"
 cat << EOF > "$DSTROOT/include/CCryptoBoringSSL.h"
@@ -370,8 +256,6 @@ cat << EOF > "$DSTROOT/include/CCryptoBoringSSL.h"
 #include "CCryptoBoringSSL_blake2.h"
 #include "CCryptoBoringSSL_blowfish.h"
 #include "CCryptoBoringSSL_bn.h"
-#include "CCryptoBoringSSL_boringssl_prefix_symbols.h"
-#include "CCryptoBoringSSL_boringssl_prefix_symbols_asm.h"
 #include "CCryptoBoringSSL_cast.h"
 #include "CCryptoBoringSSL_chacha.h"
 #include "CCryptoBoringSSL_cmac.h"
@@ -400,6 +284,7 @@ cat << EOF > "$DSTROOT/include/CCryptoBoringSSL.h"
 #include "CCryptoBoringSSL_pem.h"
 #include "CCryptoBoringSSL_pkcs12.h"
 #include "CCryptoBoringSSL_poly1305.h"
+#include "CCryptoBoringSSL_prefix_symbols.h"
 #include "CCryptoBoringSSL_rand.h"
 #include "CCryptoBoringSSL_rc4.h"
 #include "CCryptoBoringSSL_ripemd.h"
@@ -428,5 +313,9 @@ $sed -i -e "s/BoringSSL Commit: [0-9a-f]\+/BoringSSL Commit: ${BORINGSSL_REVISIO
 echo "This directory is derived from BoringSSL cloned from https://boringssl.googlesource.com/boringssl at revision ${BORINGSSL_REVISION}" > "$DSTROOT/hash.txt"
 
 echo "CLEANING temporary directory"
-rm -rf "${TMPDIR}"
+rm -rf "${WORKDIR}"
 
+echo "CHECKING symbol prefixing"
+# No --build-system: the check looks at hidden symbols too, so native and
+# swiftbuild reach the same verdict and whatever you normally build with is fine.
+"${HERE}/scripts/check-symbol-prefixing.py" --build
