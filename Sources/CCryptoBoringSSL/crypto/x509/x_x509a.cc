@@ -14,11 +14,13 @@
 
 #include <stdio.h>
 
+#include <CCryptoBoringSSL_asn1.h>
 #include <CCryptoBoringSSL_asn1t.h>
 #include <CCryptoBoringSSL_evp.h>
 #include <CCryptoBoringSSL_obj.h>
 #include <CCryptoBoringSSL_x509.h>
 
+#include "../internal.h"
 #include "internal.h"
 
 
@@ -27,7 +29,9 @@
 // encoding when the *_X509_AUX routines are used. This means that the
 // "traditional" X509 routines will simply ignore the extra data.
 
-static X509_CERT_AUX *aux_get(X509 *x);
+using namespace bssl;
+
+BSSL_NAMESPACE_BEGIN
 
 ASN1_SEQUENCE(X509_CERT_AUX) = {
     ASN1_SEQUENCE_OF_OPT(X509_CERT_AUX, trust, ASN1_OBJECT),
@@ -38,30 +42,37 @@ ASN1_SEQUENCE(X509_CERT_AUX) = {
 
 IMPLEMENT_ASN1_FUNCTIONS_const(X509_CERT_AUX)
 
-static X509_CERT_AUX *aux_get(X509 *x) {
+BSSL_NAMESPACE_END
+
+namespace {
+
+X509_CERT_AUX *aux_get(X509Impl *x) {
   if (!x) {
-    return NULL;
+    return nullptr;
   }
   if (!x->aux && !(x->aux = X509_CERT_AUX_new())) {
-    return NULL;
+    return nullptr;
   }
   return x->aux;
 }
 
+}  // namespace
+
 int X509_alias_set1(X509 *x, const uint8_t *name, ossl_ssize_t len) {
+  auto *impl = FromOpaque(x);
   X509_CERT_AUX *aux;
   // TODO(davidben): Empty aliases are not meaningful in PKCS#12, and the
-  // getters cannot quite represent them. Also erase the object if |len| is
+  // getters cannot quite represent them. Also erase the object if `len` is
   // zero.
   if (!name) {
-    if (!x || !x->aux || !x->aux->alias) {
+    if (!impl || !impl->aux || !impl->aux->alias) {
       return 1;
     }
-    ASN1_UTF8STRING_free(x->aux->alias);
-    x->aux->alias = NULL;
+    ASN1_UTF8STRING_free(impl->aux->alias);
+    impl->aux->alias = nullptr;
     return 1;
   }
-  if (!(aux = aux_get(x))) {
+  if (!(aux = aux_get(impl))) {
     return 0;
   }
   if (!aux->alias && !(aux->alias = ASN1_UTF8STRING_new())) {
@@ -71,19 +82,20 @@ int X509_alias_set1(X509 *x, const uint8_t *name, ossl_ssize_t len) {
 }
 
 int X509_keyid_set1(X509 *x, const uint8_t *id, ossl_ssize_t len) {
+  auto *impl = FromOpaque(x);
   X509_CERT_AUX *aux;
   // TODO(davidben): Empty key IDs are not meaningful in PKCS#12, and the
-  // getters cannot quite represent them. Also erase the object if |len| is
+  // getters cannot quite represent them. Also erase the object if `len` is
   // zero.
   if (!id) {
-    if (!x || !x->aux || !x->aux->keyid) {
+    if (!impl || !impl->aux || !impl->aux->keyid) {
       return 1;
     }
-    ASN1_OCTET_STRING_free(x->aux->keyid);
-    x->aux->keyid = NULL;
+    ASN1_OCTET_STRING_free(impl->aux->keyid);
+    impl->aux->keyid = nullptr;
     return 1;
   }
-  if (!(aux = aux_get(x))) {
+  if (!(aux = aux_get(impl))) {
     return 0;
   }
   if (!aux->keyid && !(aux->keyid = ASN1_OCTET_STRING_new())) {
@@ -93,61 +105,69 @@ int X509_keyid_set1(X509 *x, const uint8_t *id, ossl_ssize_t len) {
 }
 
 const uint8_t *X509_alias_get0(const X509 *x, int *out_len) {
-  const ASN1_UTF8STRING *alias = x->aux != NULL ? x->aux->alias : NULL;
-  if (out_len != NULL) {
-    *out_len = alias != NULL ? alias->length : 0;
+  auto *impl = FromOpaque(x);
+  const ASN1_UTF8STRING *alias =
+      impl->aux != nullptr ? impl->aux->alias : nullptr;
+  if (out_len != nullptr) {
+    *out_len = alias != nullptr ? alias->length : 0;
   }
-  return alias != NULL ? alias->data : NULL;
+  return alias != nullptr ? alias->data : nullptr;
 }
 
 const uint8_t *X509_keyid_get0(const X509 *x, int *out_len) {
-  const ASN1_OCTET_STRING *keyid = x->aux != NULL ? x->aux->keyid : NULL;
-  if (out_len != NULL) {
-    *out_len = keyid != NULL ? keyid->length : 0;
+  auto *impl = FromOpaque(x);
+  const ASN1_OCTET_STRING *keyid =
+      impl->aux != nullptr ? impl->aux->keyid : nullptr;
+  if (out_len != nullptr) {
+    *out_len = keyid != nullptr ? keyid->length : 0;
   }
-  return keyid != NULL ? keyid->data : NULL;
+  return keyid != nullptr ? keyid->data : nullptr;
 }
 
 int X509_add1_trust_object(X509 *x, const ASN1_OBJECT *obj) {
-  bssl::UniquePtr<ASN1_OBJECT> objtmp(OBJ_dup(obj));
+  auto *impl = FromOpaque(x);
+  UniquePtr<ASN1_OBJECT> objtmp(OBJ_dup(obj));
   if (objtmp == nullptr) {
     return 0;
   }
-  X509_CERT_AUX *aux = aux_get(x);
+  X509_CERT_AUX *aux = aux_get(impl);
   if (aux->trust == nullptr) {
     aux->trust = sk_ASN1_OBJECT_new_null();
     if (aux->trust == nullptr) {
       return 0;
     }
   }
-  return bssl::PushToStack(aux->trust, std::move(objtmp));
+  return PushToStack(aux->trust, std::move(objtmp));
 }
 
 int X509_add1_reject_object(X509 *x, const ASN1_OBJECT *obj) {
-  bssl::UniquePtr<ASN1_OBJECT> objtmp(OBJ_dup(obj));
+  auto *impl = FromOpaque(x);
+  UniquePtr<ASN1_OBJECT> objtmp(OBJ_dup(obj));
   if (objtmp == nullptr) {
     return 0;
   }
-  X509_CERT_AUX *aux = aux_get(x);
+  X509_CERT_AUX *aux = aux_get(impl);
   if (aux->reject == nullptr) {
     aux->reject = sk_ASN1_OBJECT_new_null();
     if (aux->reject == nullptr) {
       return 0;
     }
   }
-  return bssl::PushToStack(aux->reject, std::move(objtmp));
+  return PushToStack(aux->reject, std::move(objtmp));
 }
 
 void X509_trust_clear(X509 *x) {
-  if (x->aux && x->aux->trust) {
-    sk_ASN1_OBJECT_pop_free(x->aux->trust, ASN1_OBJECT_free);
-    x->aux->trust = NULL;
+  auto *impl = FromOpaque(x);
+  if (impl->aux && impl->aux->trust) {
+    sk_ASN1_OBJECT_pop_free(impl->aux->trust, ASN1_OBJECT_free);
+    impl->aux->trust = nullptr;
   }
 }
 
 void X509_reject_clear(X509 *x) {
-  if (x->aux && x->aux->reject) {
-    sk_ASN1_OBJECT_pop_free(x->aux->reject, ASN1_OBJECT_free);
-    x->aux->reject = NULL;
+  auto *impl = FromOpaque(x);
+  if (impl->aux && impl->aux->reject) {
+    sk_ASN1_OBJECT_pop_free(impl->aux->reject, ASN1_OBJECT_free);
+    impl->aux->reject = nullptr;
   }
 }

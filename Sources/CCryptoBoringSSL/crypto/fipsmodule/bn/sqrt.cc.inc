@@ -19,6 +19,8 @@
 #include "internal.h"
 
 
+using namespace bssl;
+
 BIGNUM *BN_mod_sqrt(BIGNUM *in, const BIGNUM *a, const BIGNUM *p, BN_CTX *ctx) {
   // Compute a square root of |a| mod |p| using the Tonelli/Shanks algorithm
   // (cf. Henri Cohen, "A Course in Algebraic Computational Number Theory",
@@ -32,52 +34,50 @@ BIGNUM *BN_mod_sqrt(BIGNUM *in, const BIGNUM *a, const BIGNUM *p, BN_CTX *ctx) {
 
   if (!BN_is_odd(p) || BN_abs_is_word(p, 1)) {
     if (BN_abs_is_word(p, 2)) {
-      if (ret == NULL) {
+      if (ret == nullptr) {
         ret = BN_new();
       }
-      if (ret == NULL ||
-          !BN_set_word(ret, BN_is_bit_set(a, 0))) {
+      if (ret == nullptr || !BN_set_word(ret, BN_is_bit_set(a, 0))) {
         if (ret != in) {
           BN_free(ret);
         }
-        return NULL;
+        return nullptr;
       }
       return ret;
     }
 
     OPENSSL_PUT_ERROR(BN, BN_R_P_IS_NOT_PRIME);
-    return NULL;
+    return nullptr;
   }
 
   if (BN_is_zero(a) || BN_is_one(a)) {
-    if (ret == NULL) {
+    if (ret == nullptr) {
       ret = BN_new();
     }
-    if (ret == NULL ||
-        !BN_set_word(ret, BN_is_one(a))) {
+    if (ret == nullptr || !BN_set_word(ret, BN_is_one(a))) {
       if (ret != in) {
         BN_free(ret);
       }
-      return NULL;
+      return nullptr;
     }
     return ret;
   }
 
-  bssl::BN_CTXScope scope(ctx);
+  BN_CTXScope scope(ctx);
   A = BN_CTX_get(ctx);
   b = BN_CTX_get(ctx);
   q = BN_CTX_get(ctx);
   t = BN_CTX_get(ctx);
   x = BN_CTX_get(ctx);
   y = BN_CTX_get(ctx);
-  if (y == NULL) {
+  if (y == nullptr) {
     goto end;
   }
 
-  if (ret == NULL) {
+  if (ret == nullptr) {
     ret = BN_new();
   }
-  if (ret == NULL) {
+  if (ret == nullptr) {
     goto end;
   }
 
@@ -86,7 +86,7 @@ BIGNUM *BN_mod_sqrt(BIGNUM *in, const BIGNUM *a, const BIGNUM *p, BN_CTX *ctx) {
     goto end;
   }
 
-  // now write  |p| - 1  as  2^e*q  where  q  is odd
+  // now write  |p| - 1  as  2ᵉ⋅q  where  q  is odd
   e = 1;
   while (!BN_is_bit_set(p, e)) {
     e++;
@@ -104,8 +104,7 @@ BIGNUM *BN_mod_sqrt(BIGNUM *in, const BIGNUM *a, const BIGNUM *p, BN_CTX *ctx) {
       goto end;
     }
     q->neg = 0;
-    if (!BN_add_word(q, 1) ||
-        !BN_mod_exp_mont(ret, A, q, p, ctx, NULL)) {
+    if (!BN_add_word(q, 1) || !BN_mod_exp_mont(ret, A, q, p, ctx, nullptr)) {
       goto end;
     }
     err = 0;
@@ -116,23 +115,23 @@ BIGNUM *BN_mod_sqrt(BIGNUM *in, const BIGNUM *a, const BIGNUM *p, BN_CTX *ctx) {
     // |p| == 5  (mod 8)
     //
     // In this case  2  is always a non-square since
-    // Legendre(2,p) = (-1)^((p^2-1)/8)  for any odd prime.
-    // So if  a  really is a square, then  2*a  is a non-square.
+    // Legendre(2,p) = (-1)^((p²-1)/8)  for any odd prime.
+    // So if  a  really is a square, then  2⋅a  is a non-square.
     // Thus for
-    //      b := (2*a)^((|p|-5)/8),
-    //      i := (2*a)*b^2
+    //      b := (2⋅a)^((|p|-5)/8),
+    //      i := (2⋅a)⋅b²
     // we have
-    //     i^2 = (2*a)^((1 + (|p|-5)/4)*2)
-    //         = (2*a)^((p-1)/2)
-    //         = -1;
+    //     i² = (2⋅a)^((1 + (|p|-5)/4)⋅2)
+    //        = (2⋅a)^((p-1)/2)
+    //        = -1;
     // so if we set
-    //      x := a*b*(i-1),
+    //      x := a⋅b⋅(i-1),
     // then
-    //     x^2 = a^2 * b^2 * (i^2 - 2*i + 1)
-    //         = a^2 * b^2 * (-2*i)
-    //         = a*(-i)*(2*a*b^2)
-    //         = a*(-i)*i
-    //         = a.
+    //     x² = a² ⋅ b² ⋅ (i² - 2⋅i + 1)
+    //        = a² ⋅ b² ⋅ (-2⋅i)
+    //        = a⋅(-i)⋅(2⋅a⋅b²)
+    //        = a⋅(-i)⋅i
+    //        = a.
     //
     // (This is due to A.O.L. Atkin,
     // <URL:
@@ -149,16 +148,16 @@ BIGNUM *BN_mod_sqrt(BIGNUM *in, const BIGNUM *a, const BIGNUM *p, BN_CTX *ctx) {
       goto end;
     }
     q->neg = 0;
-    if (!BN_mod_exp_mont(b, t, q, p, ctx, NULL)) {
+    if (!BN_mod_exp_mont(b, t, q, p, ctx, nullptr)) {
       goto end;
     }
 
-    // y := b^2
+    // y := b²
     if (!BN_mod_sqr(y, b, p, ctx)) {
       goto end;
     }
 
-    // t := (2*a)*b^2 - 1
+    // t := (2*a)*b² - 1
     if (!BN_mod_mul(t, t, y, p, ctx) ||
         !BN_sub_word(t, 1)) {
       goto end;
@@ -192,19 +191,8 @@ BIGNUM *BN_mod_sqrt(BIGNUM *in, const BIGNUM *a, const BIGNUM *p, BN_CTX *ctx) {
         goto end;
       }
     } else {
-      if (!BN_pseudo_rand(y, BN_num_bits(p), 0, 0)) {
+      if (!BN_rand_range_ex(y, 22, p)) {
         goto end;
-      }
-      if (BN_ucmp(y, p) >= 0) {
-        if (BN_usub(y, y, p)) {
-          goto end;
-        }
-      }
-      // now 0 <= y < |p|
-      if (BN_is_zero(y)) {
-        if (!BN_set_word(y, i)) {
-          goto end;
-        }
       }
     }
 
@@ -234,8 +222,8 @@ BIGNUM *BN_mod_sqrt(BIGNUM *in, const BIGNUM *a, const BIGNUM *p, BN_CTX *ctx) {
   }
 
   // Now that we have some non-square, we can find an element
-  // of order  2^e  by computing its q'th power.
-  if (!BN_mod_exp_mont(y, y, q, p, ctx, NULL)) {
+  // of order  2ᵉ  by computing its q'th power.
+  if (!BN_mod_exp_mont(y, y, q, p, ctx, nullptr)) {
     goto end;
   }
   if (BN_is_one(y)) {
@@ -244,7 +232,7 @@ BIGNUM *BN_mod_sqrt(BIGNUM *in, const BIGNUM *a, const BIGNUM *p, BN_CTX *ctx) {
   }
 
   // Now we know that (if  p  is indeed prime) there is an integer
-  // k,  0 <= k < 2^e,  such that
+  // k,  0 <= k < 2ᵉ,  such that
   //
   //      a^q * y^k == 1   (mod p).
   //
@@ -255,7 +243,7 @@ BIGNUM *BN_mod_sqrt(BIGNUM *in, const BIGNUM *a, const BIGNUM *p, BN_CTX *ctx) {
   //
   // and it satisfies
   //
-  //     X^2 = a^q * a     * y^k
+  //      X² = a^q * a     * y^k
   //         = a,
   //
   // so it is the square root that we are looking for.
@@ -266,7 +254,7 @@ BIGNUM *BN_mod_sqrt(BIGNUM *in, const BIGNUM *a, const BIGNUM *p, BN_CTX *ctx) {
   }
 
   // x := a^((q-1)/2)
-  if (BN_is_zero(t)) {  // special case: p = 2^e + 1
+  if (BN_is_zero(t)) {  // special case: p = 2ᵉ + 1
     if (!BN_nnmod(t, A, p, ctx)) {
       goto end;
     }
@@ -279,7 +267,7 @@ BIGNUM *BN_mod_sqrt(BIGNUM *in, const BIGNUM *a, const BIGNUM *p, BN_CTX *ctx) {
       goto end;
     }
   } else {
-    if (!BN_mod_exp_mont(x, A, t, p, ctx, NULL)) {
+    if (!BN_mod_exp_mont(x, A, t, p, ctx, nullptr)) {
       goto end;
     }
     if (BN_is_zero(x)) {
@@ -290,7 +278,7 @@ BIGNUM *BN_mod_sqrt(BIGNUM *in, const BIGNUM *a, const BIGNUM *p, BN_CTX *ctx) {
     }
   }
 
-  // b := a*x^2  (= a^q)
+  // b := a*x²  (= a^q)
   if (!BN_mod_sqr(b, x, p, ctx) ||
       !BN_mod_mul(b, b, A, p, ctx)) {
     goto end;
@@ -376,7 +364,7 @@ end:
     if (ret != in) {
       BN_clear_free(ret);
     }
-    ret = NULL;
+    ret = nullptr;
   }
   return ret;
 }

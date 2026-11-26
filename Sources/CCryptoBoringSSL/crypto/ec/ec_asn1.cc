@@ -30,8 +30,11 @@
 #include "../bytestring/internal.h"
 #include "../fipsmodule/ec/internal.h"
 #include "../internal.h"
+#include "../mem_internal.h"
 #include "internal.h"
 
+
+using namespace bssl;
 
 static const CBS_ASN1_TAG kParametersTag =
     CBS_ASN1_CONSTRUCTED | CBS_ASN1_CONTEXT_SPECIFIC | 0;
@@ -47,12 +50,12 @@ static auto get_all_groups() {
   };
 }
 
-EC_KEY *ec_key_parse_private_key(
+EC_KEY *bssl::ec_key_parse_private_key(
     CBS *cbs, const EC_GROUP *group,
-    bssl::Span<const EC_GROUP *const> allowed_groups) {
+    Span<const EC_GROUP *const> allowed_groups) {
   // If a group was supplied externally, no other groups can be parsed.
   if (group != nullptr) {
-    allowed_groups = bssl::Span(&group, 1);
+    allowed_groups = Span(&group, 1);
   }
 
   CBS ec_private_key, private_key;
@@ -80,7 +83,7 @@ EC_KEY *ec_key_parse_private_key(
         ec_key_parse_parameters(&child, allowed_groups);
     if (inner_group == nullptr) {
       // If the caller already supplied a group, any explicit group is required
-      // to match. On mismatch, |ec_key_parse_parameters| will fail to recognize
+      // to match. On mismatch, `ec_key_parse_parameters` will fail to recognize
       // any other groups, so remap the error.
       if (group != nullptr &&
           ERR_equals(ERR_peek_last_error(), ERR_LIB_EC, EC_R_UNKNOWN_GROUP)) {
@@ -89,7 +92,7 @@ EC_KEY *ec_key_parse_private_key(
       }
       return nullptr;
     }
-    // Overriding |allowed_groups| above ensures the only returned group will be
+    // Overriding `allowed_groups` above ensures the only returned group will be
     // the matching one.
     assert(group == nullptr || inner_group == group);
     group = inner_group;
@@ -106,7 +109,7 @@ EC_KEY *ec_key_parse_private_key(
     return nullptr;
   }
 
-  bssl::UniquePtr<EC_KEY> ret(EC_KEY_new());
+  UniquePtr<ECKey> ret(FromOpaque(EC_KEY_new()));
   if (ret == nullptr || !EC_KEY_set_group(ret.get(), group)) {
     return nullptr;
   }
@@ -114,7 +117,7 @@ EC_KEY *ec_key_parse_private_key(
   // Although RFC 5915 specifies the length of the key, OpenSSL historically
   // got this wrong, so accept any length. See upstream's
   // 30cd4ff294252c4b6a4b69cbef6a5b4117705d22.
-  bssl::UniquePtr<BIGNUM> priv_key(
+  UniquePtr<BIGNUM> priv_key(
       BN_bin2bn(CBS_data(&private_key), CBS_len(&private_key), nullptr));
   ret->pub_key = EC_POINT_new(group);
   if (priv_key == nullptr || ret->pub_key == nullptr ||
@@ -131,7 +134,7 @@ EC_KEY *ec_key_parse_private_key(
         // encoded as a BIT STRING with bits ordered as in the DER encoding.
         !CBS_get_u8(&public_key, &padding) ||  //
         padding != 0 ||
-        // Explicitly check |public_key| is non-empty to save the conversion
+        // Explicitly check `public_key` is non-empty to save the conversion
         // form later.
         CBS_len(&public_key) == 0 ||
         !EC_POINT_oct2point(group, ret->pub_key, CBS_data(&public_key),
@@ -175,7 +178,9 @@ EC_KEY *EC_KEY_parse_private_key(CBS *cbs, const EC_GROUP *group) {
 
 int EC_KEY_marshal_private_key(CBB *cbb, const EC_KEY *key,
                                unsigned enc_flags) {
-  if (key == NULL || key->group == NULL || key->priv_key == NULL) {
+  const ECKey *key_impl = FromOpaque(key);
+  if (key_impl == nullptr || key_impl->group == nullptr ||
+      key_impl->priv_key == nullptr) {
     OPENSSL_PUT_ERROR(EC, ERR_R_PASSED_NULL_PARAMETER);
     return 0;
   }
@@ -185,8 +190,8 @@ int EC_KEY_marshal_private_key(CBB *cbb, const EC_KEY *key,
       !CBB_add_asn1_uint64(&ec_private_key, 1 /* version */) ||
       !CBB_add_asn1(&ec_private_key, &private_key, CBS_ASN1_OCTETSTRING) ||
       !BN_bn2cbb_padded(&private_key,
-                        BN_num_bytes(EC_GROUP_get0_order(key->group)),
-                        EC_KEY_get0_private_key(key))) {
+                        BN_num_bytes(EC_GROUP_get0_order(key_impl->group)),
+                        EC_KEY_get0_private_key(key_impl))) {
     OPENSSL_PUT_ERROR(EC, EC_R_ENCODE_ERROR);
     return 0;
   }
@@ -194,7 +199,7 @@ int EC_KEY_marshal_private_key(CBB *cbb, const EC_KEY *key,
   if (!(enc_flags & EC_PKEY_NO_PARAMETERS)) {
     CBB child;
     if (!CBB_add_asn1(&ec_private_key, &child, kParametersTag) ||
-        !EC_KEY_marshal_curve_name(&child, key->group) ||
+        !EC_KEY_marshal_curve_name(&child, key_impl->group) ||
         !CBB_flush(&ec_private_key)) {
       OPENSSL_PUT_ERROR(EC, EC_R_ENCODE_ERROR);
       return 0;
@@ -202,15 +207,15 @@ int EC_KEY_marshal_private_key(CBB *cbb, const EC_KEY *key,
   }
 
   // TODO(fork): replace this flexibility with sensible default?
-  if (!(enc_flags & EC_PKEY_NO_PUBKEY) && key->pub_key != NULL) {
+  if (!(enc_flags & EC_PKEY_NO_PUBKEY) && key_impl->pub_key != nullptr) {
     CBB child, public_key;
     if (!CBB_add_asn1(&ec_private_key, &child, kPublicKeyTag) ||
         !CBB_add_asn1(&child, &public_key, CBS_ASN1_BITSTRING) ||
         // As in a SubjectPublicKeyInfo, the byte-encoded public key is then
         // encoded as a BIT STRING with bits ordered as in the DER encoding.
         !CBB_add_u8(&public_key, 0 /* padding */) ||
-        !EC_POINT_point2cbb(&public_key, key->group, key->pub_key,
-                            key->conv_form, NULL) ||
+        !EC_POINT_point2cbb(&public_key, key_impl->group, key_impl->pub_key,
+                            key_impl->conv_form, nullptr) ||
         !CBB_flush(&ec_private_key)) {
       OPENSSL_PUT_ERROR(EC, EC_R_ENCODE_ERROR);
       return 0;
@@ -255,8 +260,8 @@ static int parse_explicit_prime_curve(CBS *in,
       !CBS_get_asn1(&params, &curve, CBS_ASN1_SEQUENCE) ||
       !CBS_get_asn1(&curve, &out->a, CBS_ASN1_OCTETSTRING) ||
       !CBS_get_asn1(&curve, &out->b, CBS_ASN1_OCTETSTRING) ||
-      // |curve| has an optional BIT STRING seed which we ignore.
-      !CBS_get_optional_asn1(&curve, NULL, NULL, CBS_ASN1_BITSTRING) ||
+      // `curve` has an optional BIT STRING seed which we ignore.
+      !CBS_get_optional_asn1(&curve, nullptr, nullptr, CBS_ASN1_BITSTRING) ||
       CBS_len(&curve) != 0 ||
       !CBS_get_asn1(&params, &base, CBS_ASN1_OCTETSTRING) ||
       !CBS_get_asn1(&params, &out->order, CBS_ASN1_INTEGER) ||
@@ -295,12 +300,12 @@ static int parse_explicit_prime_curve(CBS *in,
   return 1;
 }
 
-// integers_equal returns one if |bytes| is a big-endian encoding of |bn|, and
+// integers_equal returns one if `bytes` is a big-endian encoding of `bn`, and
 // zero otherwise.
 static int integers_equal(const CBS *bytes, const BIGNUM *bn) {
   // Although, in SEC 1, Field-Element-to-Octet-String has a fixed width,
-  // OpenSSL mis-encodes the |a| and |b|, so we tolerate any number of leading
-  // zeros. (This matters for P-521 whose |b| has a leading 0.)
+  // OpenSSL mis-encodes the `a` and `b`, so we tolerate any number of leading
+  // zeros. (This matters for P-521 whose `b` has a leading 0.)
   CBS copy = *bytes;
   while (CBS_len(&copy) > 0 && CBS_data(&copy)[0] == 0) {
     CBS_skip(&copy, 1);
@@ -318,8 +323,8 @@ static int integers_equal(const CBS *bytes, const BIGNUM *bn) {
   return CBS_mem_equal(&copy, buf, CBS_len(&copy));
 }
 
-const EC_GROUP *ec_key_parse_curve_name(
-    CBS *cbs, bssl::Span<const EC_GROUP *const> allowed_groups) {
+const EC_GROUP *bssl::ec_key_parse_curve_name(
+    CBS *cbs, Span<const EC_GROUP *const> allowed_groups) {
   CBS named_curve;
   if (!CBS_get_asn1(cbs, &named_curve, CBS_ASN1_OBJECT)) {
     OPENSSL_PUT_ERROR(EC, EC_R_DECODE_ERROR);
@@ -328,7 +333,7 @@ const EC_GROUP *ec_key_parse_curve_name(
 
   // Look for a matching curve.
   for (const EC_GROUP *group : allowed_groups) {
-    if (named_curve == bssl::Span(group->oid, group->oid_len)) {
+    if (named_curve == Span(group->oid, group->oid_len)) {
       return group;
     }
   }
@@ -338,7 +343,7 @@ const EC_GROUP *ec_key_parse_curve_name(
 }
 
 EC_GROUP *EC_KEY_parse_curve_name(CBS *cbs) {
-  // This function only ever returns a static |EC_GROUP|, but currently returns
+  // This function only ever returns a static `EC_GROUP`, but currently returns
   // a non-const pointer for historical reasons.
   return const_cast<EC_GROUP *>(ec_key_parse_curve_name(cbs, get_all_groups()));
 }
@@ -352,8 +357,8 @@ int EC_KEY_marshal_curve_name(CBB *cbb, const EC_GROUP *group) {
   return CBB_add_asn1_element(cbb, CBS_ASN1_OBJECT, group->oid, group->oid_len);
 }
 
-const EC_GROUP *ec_key_parse_parameters(
-    CBS *cbs, bssl::Span<const EC_GROUP *const> allowed_groups) {
+const EC_GROUP *bssl::ec_key_parse_parameters(
+    CBS *cbs, Span<const EC_GROUP *const> allowed_groups) {
   if (!CBS_peek_asn1_tag(cbs, CBS_ASN1_SEQUENCE)) {
     return ec_key_parse_curve_name(cbs, allowed_groups);
   }
@@ -367,11 +372,11 @@ const EC_GROUP *ec_key_parse_parameters(
     return nullptr;
   }
 
-  bssl::UniquePtr<BIGNUM> p(BN_new());
-  bssl::UniquePtr<BIGNUM> a(BN_new());
-  bssl::UniquePtr<BIGNUM> b(BN_new());
-  bssl::UniquePtr<BIGNUM> x(BN_new());
-  bssl::UniquePtr<BIGNUM> y(BN_new());
+  UniquePtr<BIGNUM> p(BN_new());
+  UniquePtr<BIGNUM> a(BN_new());
+  UniquePtr<BIGNUM> b(BN_new());
+  UniquePtr<BIGNUM> x(BN_new());
+  UniquePtr<BIGNUM> y(BN_new());
   if (p == nullptr || a == nullptr || b == nullptr || x == nullptr ||
       y == nullptr) {
     return nullptr;
@@ -408,14 +413,14 @@ const EC_GROUP *ec_key_parse_parameters(
 }
 
 EC_GROUP *EC_KEY_parse_parameters(CBS *cbs) {
-  // This function only ever returns a static |EC_GROUP|, but currently returns
+  // This function only ever returns a static `EC_GROUP`, but currently returns
   // a non-const pointer for historical reasons.
   return const_cast<EC_GROUP *>(ec_key_parse_parameters(cbs, get_all_groups()));
 }
 
 int EC_POINT_point2cbb(CBB *out, const EC_GROUP *group, const EC_POINT *point,
                        point_conversion_form_t form, BN_CTX *ctx) {
-  size_t len = EC_POINT_point2oct(group, point, form, NULL, 0, ctx);
+  size_t len = EC_POINT_point2oct(group, point, form, nullptr, 0, ctx);
   if (len == 0) {
     return 0;
   }
@@ -425,80 +430,81 @@ int EC_POINT_point2cbb(CBB *out, const EC_GROUP *group, const EC_POINT *point,
 }
 
 EC_KEY *d2i_ECPrivateKey(EC_KEY **out, const uint8_t **inp, long len) {
-  // This function treats its |out| parameter differently from other |d2i|
-  // functions. If supplied, take the group from |*out|.
-  const EC_GROUP *group = NULL;
-  if (out != NULL && *out != NULL) {
+  // This function treats its `out` parameter differently from other `d2i`
+  // functions. If supplied, take the group from `*out`.
+  const EC_GROUP *group = nullptr;
+  if (out != nullptr && *out != nullptr) {
     group = EC_KEY_get0_group(*out);
   }
 
-  return bssl::D2IFromCBS(out, inp, len, [&](CBS *cbs) {
+  return D2IFromCBS(out, inp, len, [&](CBS *cbs) {
     return EC_KEY_parse_private_key(cbs, group);
   });
 }
 
 int i2d_ECPrivateKey(const EC_KEY *key, uint8_t **outp) {
-  return bssl::I2DFromCBB(
+  return I2DFromCBB(
       /*initial_capacity=*/64, outp, [&](CBB *cbb) -> bool {
         return EC_KEY_marshal_private_key(cbb, key, EC_KEY_get_enc_flags(key));
       });
 }
 
 EC_GROUP *d2i_ECPKParameters(EC_GROUP **out, const uint8_t **inp, long len) {
-  return bssl::D2IFromCBS(out, inp, len, EC_KEY_parse_parameters);
+  return D2IFromCBS(out, inp, len, EC_KEY_parse_parameters);
 }
 
 int i2d_ECPKParameters(const EC_GROUP *group, uint8_t **outp) {
-  if (group == NULL) {
+  if (group == nullptr) {
     OPENSSL_PUT_ERROR(EC, ERR_R_PASSED_NULL_PARAMETER);
     return -1;
   }
-  return bssl::I2DFromCBB(
+  return I2DFromCBB(
       /*initial_capacity=*/16, outp,
       [&](CBB *cbb) -> bool { return EC_KEY_marshal_curve_name(cbb, group); });
 }
 
 EC_KEY *d2i_ECParameters(EC_KEY **out_key, const uint8_t **inp, long len) {
-  return bssl::D2IFromCBS(
-      out_key, inp, len, [](CBS *cbs) -> bssl::UniquePtr<EC_KEY> {
-        const EC_GROUP *group = EC_KEY_parse_parameters(cbs);
-        if (group == nullptr) {
-          return nullptr;
-        }
-        bssl::UniquePtr<EC_KEY> ret(EC_KEY_new());
-        if (ret == nullptr || !EC_KEY_set_group(ret.get(), group)) {
-          return nullptr;
-        }
-        return ret;
-      });
+  return D2IFromCBS(out_key, inp, len, [](CBS *cbs) -> UniquePtr<EC_KEY> {
+    const EC_GROUP *group = EC_KEY_parse_parameters(cbs);
+    if (group == nullptr) {
+      return nullptr;
+    }
+    UniquePtr<EC_KEY> ret(EC_KEY_new());
+    if (ret == nullptr || !EC_KEY_set_group(ret.get(), group)) {
+      return nullptr;
+    }
+    return ret;
+  });
 }
 
 int i2d_ECParameters(const EC_KEY *key, uint8_t **outp) {
-  if (key == NULL || key->group == NULL) {
+  const ECKey *key_impl = FromOpaque(key);
+  if (key_impl == nullptr || key_impl->group == nullptr) {
     OPENSSL_PUT_ERROR(EC, ERR_R_PASSED_NULL_PARAMETER);
     return -1;
   }
-  return bssl::I2DFromCBB(
+  return I2DFromCBB(
       /*initial_capacity=*/16, outp, [&](CBB *cbb) -> bool {
-        return EC_KEY_marshal_curve_name(cbb, key->group);
+        return EC_KEY_marshal_curve_name(cbb, key_impl->group);
       });
 }
 
 EC_KEY *o2i_ECPublicKey(EC_KEY **keyp, const uint8_t **inp, long len) {
-  EC_KEY *ret = NULL;
+  ECKey *ret = nullptr;
 
-  if (keyp == NULL || *keyp == NULL || (*keyp)->group == NULL) {
+  if (keyp == nullptr || *keyp == nullptr ||
+      FromOpaque(*keyp)->group == nullptr) {
     OPENSSL_PUT_ERROR(EC, ERR_R_PASSED_NULL_PARAMETER);
-    return NULL;
+    return nullptr;
   }
-  ret = *keyp;
-  if (ret->pub_key == NULL &&
-      (ret->pub_key = EC_POINT_new(ret->group)) == NULL) {
-    return NULL;
+  ret = FromOpaque(*keyp);
+  if (ret->pub_key == nullptr &&
+      (ret->pub_key = EC_POINT_new(ret->group)) == nullptr) {
+    return nullptr;
   }
-  if (!EC_POINT_oct2point(ret->group, ret->pub_key, *inp, len, NULL)) {
+  if (!EC_POINT_oct2point(ret->group, ret->pub_key, *inp, len, nullptr)) {
     OPENSSL_PUT_ERROR(EC, ERR_R_EC_LIB);
-    return NULL;
+    return nullptr;
   }
   // save the point conversion form
   ret->conv_form = (point_conversion_form_t)(*inp[0] & ~0x01);
@@ -507,16 +513,17 @@ EC_KEY *o2i_ECPublicKey(EC_KEY **keyp, const uint8_t **inp, long len) {
 }
 
 int i2o_ECPublicKey(const EC_KEY *key, uint8_t **outp) {
-  if (key == NULL) {
+  if (key == nullptr) {
     OPENSSL_PUT_ERROR(EC, ERR_R_PASSED_NULL_PARAMETER);
     return 0;
   }
-  // No initial capacity because |EC_POINT_point2cbb| will internally reserve
+  const ECKey *key_impl = FromOpaque(key);
+  // No initial capacity because `EC_POINT_point2cbb` will internally reserve
   // the right size in one shot, so it's best to leave this at zero.
-  int ret = bssl::I2DFromCBB(
+  int ret = I2DFromCBB(
       /*initial_capacity=*/0, outp, [&](CBB *cbb) -> bool {
-        return EC_POINT_point2cbb(cbb, key->group, key->pub_key, key->conv_form,
-                                  nullptr);
+        return EC_POINT_point2cbb(cbb, key_impl->group, key_impl->pub_key,
+                                  key_impl->conv_form, nullptr);
       });
   // Historically, this function used the wrong return value on error.
   return ret > 0 ? ret : 0;

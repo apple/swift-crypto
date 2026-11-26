@@ -15,71 +15,77 @@
 #ifndef OPENSSL_HEADER_CRYPTO_FIPSMODULE_SLHDSA_THASH_H
 #define OPENSSL_HEADER_CRYPTO_FIPSMODULE_SLHDSA_THASH_H
 
+#include <CCryptoBoringSSL_sha2.h>
+
 #include "./params.h"
 
-#if defined(__cplusplus)
-extern "C" {
-#endif
 
+BSSL_NAMESPACE_BEGIN
+
+// slhdsa_hash_ctx holds the public seed, plus precomputed hash state, that is
+// shared by every F, H, T_l, and PRF call made under a single key.
+struct slhdsa_hash_ctx {
+  // pk_seed is PK.seed. It must outlive the context.
+  const uint8_t *pk_seed;
+  // sha256_seeded is only used for SHA-256 parameter sets. It holds the
+  // SHA-256 state after absorbing PK.seed || toByte(0, 64 - n), the first
+  // block of every F, H, T_l, and PRF input (Section 11.2, pages 44-46).
+  // Computing it once per key saves one compression function call per
+  // tweakable hash call.
+  SHA256_CTX sha256_seeded;
+};
+
+// slhdsa_hash_ctx_init initializes `hash_ctx` for computing tweakable hashes
+// with public seed `pk_seed`, which must outlive `hash_ctx`.
+void slhdsa_hash_ctx_init(const slh_dsa_config *config,
+                          slhdsa_hash_ctx *hash_ctx, const uint8_t *pk_seed);
 
 // Implements PRF_msg: a pseudo-random function that is used to generate the
 // randomizer r for the randomized hashing of the message to be signed.
 // (Section 4.1, page 11)
-void slhdsa_thash_prfmsg(uint8_t output[BCM_SLHDSA_SHA2_128S_N],
-                         const uint8_t sk_prf[BCM_SLHDSA_SHA2_128S_N],
-                         const uint8_t opt_rand[BCM_SLHDSA_SHA2_128S_N],
-                         const uint8_t header[BCM_SLHDSA_M_PRIME_HEADER_LEN],
-                         const uint8_t *ctx, size_t ctx_len, const uint8_t *msg,
-                         size_t msg_len);
+void slhdsa_thash_prfmsg(const slh_dsa_config *config, uint8_t *output,
+                         const uint8_t *sk_prf, const uint8_t *opt_rand,
+                         const uint8_t *header, const uint8_t *ctx,
+                         size_t ctx_len, const uint8_t *msg, size_t msg_len);
 
 // Implements H_msg: a hash function used to generate the digest of the message
 // to be signed. (Section 4.1, page 11)
-void slhdsa_thash_hmsg(uint8_t output[SLHDSA_SHA2_128S_DIGEST_SIZE],
-                       const uint8_t r[BCM_SLHDSA_SHA2_128S_N],
-                       const uint8_t pk_seed[BCM_SLHDSA_SHA2_128S_N],
-                       const uint8_t pk_root[BCM_SLHDSA_SHA2_128S_N],
-                       const uint8_t header[BCM_SLHDSA_M_PRIME_HEADER_LEN],
+void slhdsa_thash_hmsg(const slh_dsa_config *config, uint8_t *output,
+                       const uint8_t *r, const uint8_t *pk_seed,
+                       const uint8_t *pk_root, const uint8_t *header,
                        const uint8_t *ctx, size_t ctx_len, const uint8_t *msg,
                        size_t msg_len);
 
 // Implements PRF: a pseudo-random function that is used to generate the secret
 // values in WOTS+ and FORS private keys. (Section 4.1, page 11)
-void slhdsa_thash_prf(uint8_t output[BCM_SLHDSA_SHA2_128S_N],
-                      const uint8_t pk_seed[BCM_SLHDSA_SHA2_128S_N],
-                      const uint8_t sk_seed[BCM_SLHDSA_SHA2_128S_N],
+void slhdsa_thash_prf(const slh_dsa_config *config, uint8_t *output,
+                      const slhdsa_hash_ctx *hash_ctx, const uint8_t *sk_seed,
                       uint8_t addr[32]);
 
 // Implements T_l: a hash function that maps an l*n-byte message to an n-byte
 // message. Used for WOTS+ public key compression. (Section 4.1, page 11)
-void slhdsa_thash_tl(uint8_t output[BCM_SLHDSA_SHA2_128S_N],
-                     const uint8_t input[SLHDSA_SHA2_128S_WOTS_BYTES],
-                     const uint8_t pk_seed[BCM_SLHDSA_SHA2_128S_N],
+void slhdsa_thash_tl(const slh_dsa_config *config, uint8_t *output,
+                     const uint8_t *input, const slhdsa_hash_ctx *hash_ctx,
                      uint8_t addr[32]);
 
 // Implements H: a hash function that takes a 2*n-byte message as input and
 // produces an n-byte output. (Section 4.1, page 11)
-void slhdsa_thash_h(uint8_t output[BCM_SLHDSA_SHA2_128S_N],
-                    const uint8_t input[2 * BCM_SLHDSA_SHA2_128S_N],
-                    const uint8_t pk_seed[BCM_SLHDSA_SHA2_128S_N],
+void slhdsa_thash_h(const slh_dsa_config *config, uint8_t *output,
+                    const uint8_t *input, const slhdsa_hash_ctx *hash_ctx,
                     uint8_t addr[32]);
 
 // Implements F: a hash function that takes an n-byte message as input and
 // produces an n-byte output. (Section 4.1, page 11)
-void slhdsa_thash_f(uint8_t output[BCM_SLHDSA_SHA2_128S_N],
-                    const uint8_t input[BCM_SLHDSA_SHA2_128S_N],
-                    const uint8_t pk_seed[BCM_SLHDSA_SHA2_128S_N],
+void slhdsa_thash_f(const slh_dsa_config *config, uint8_t *output,
+                    const uint8_t *input, const slhdsa_hash_ctx *hash_ctx,
                     uint8_t addr[32]);
 
 // Implements T_k: a hash function that maps a k*n-byte message to an n-byte
 // message. Used for FORS public key compression. (Section 4.1, page 11)
-void slhdsa_thash_tk(
-    uint8_t output[BCM_SLHDSA_SHA2_128S_N],
-    const uint8_t input[SLHDSA_SHA2_128S_FORS_TREES * BCM_SLHDSA_SHA2_128S_N],
-    const uint8_t pk_seed[BCM_SLHDSA_SHA2_128S_N], uint8_t addr[32]);
+void slhdsa_thash_tk(const slh_dsa_config *config, uint8_t *output,
+                     const uint8_t *input, const slhdsa_hash_ctx *hash_ctx,
+                     uint8_t addr[32]);
 
-
-#if defined(__cplusplus)
-}  // extern C
-#endif
+BSSL_NAMESPACE_END
 
 #endif  // OPENSSL_HEADER_CRYPTO_FIPSMODULE_SLHDSA_THASH_H

@@ -20,7 +20,7 @@
 // Sources/CCryptoBoringSSL directory. The source repository is at
 // https://boringssl.googlesource.com/boringssl.
 //
-// BoringSSL Commit: 0226f30467f540a3f62ef48d453f93927da199b6
+// BoringSSL Commit: d6467d0883ec51ec0a1f91736b0fb45c7ae7268f
 
 import PackageDescription
 

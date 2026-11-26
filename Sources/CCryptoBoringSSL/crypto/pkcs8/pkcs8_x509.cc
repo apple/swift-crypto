@@ -21,6 +21,7 @@
 #include <CCryptoBoringSSL_bio.h>
 #include <CCryptoBoringSSL_buf.h>
 #include <CCryptoBoringSSL_bytestring.h>
+#include <CCryptoBoringSSL_cipher.h>
 #include <CCryptoBoringSSL_digest.h>
 #include <CCryptoBoringSSL_err.h>
 #include <CCryptoBoringSSL_evp.h>
@@ -32,11 +33,14 @@
 
 #include "../bytestring/internal.h"
 #include "../internal.h"
+#include "../mem_internal.h"
 #include "../x509/internal.h"
 #include "internal.h"
 
 
-int pkcs12_iterations_acceptable(uint64_t iterations) {
+using namespace bssl;
+
+int bssl::pkcs12_iterations_acceptable(uint64_t iterations) {
 #if defined(FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION)
   static const uint64_t kIterationsLimit = 2048;
 #else
@@ -56,26 +60,27 @@ ASN1_SEQUENCE(PKCS8_PRIV_KEY_INFO) = {
     ASN1_SIMPLE(PKCS8_PRIV_KEY_INFO, version, ASN1_INTEGER),
     ASN1_SIMPLE(PKCS8_PRIV_KEY_INFO, pkeyalg, X509_ALGOR),
     ASN1_SIMPLE(PKCS8_PRIV_KEY_INFO, pkey, ASN1_OCTET_STRING),
-    ASN1_IMP_SET_OF_OPT(PKCS8_PRIV_KEY_INFO, attributes, X509_ATTRIBUTE, 0),
+    ASN1_IMP_SET_OF_OPT(PKCS8_PRIV_KEY_INFO, attributes, bssl::X509_ATTRIBUTE,
+                        0),
 } ASN1_SEQUENCE_END(PKCS8_PRIV_KEY_INFO)
 
 IMPLEMENT_ASN1_FUNCTIONS_const(PKCS8_PRIV_KEY_INFO)
 
 EVP_PKEY *EVP_PKCS82PKEY(const PKCS8_PRIV_KEY_INFO *p8) {
-  uint8_t *der = NULL;
+  uint8_t *der = nullptr;
   int der_len = i2d_PKCS8_PRIV_KEY_INFO(p8, &der);
   if (der_len < 0) {
-    return NULL;
+    return nullptr;
   }
 
   CBS cbs;
   CBS_init(&cbs, der, (size_t)der_len);
   EVP_PKEY *ret = EVP_parse_private_key(&cbs);
-  if (ret == NULL || CBS_len(&cbs) != 0) {
+  if (ret == nullptr || CBS_len(&cbs) != 0) {
     OPENSSL_PUT_ERROR(PKCS8, PKCS8_R_DECODE_ERROR);
     EVP_PKEY_free(ret);
     OPENSSL_free(der);
-    return NULL;
+    return nullptr;
   }
 
   OPENSSL_free(der);
@@ -84,19 +89,19 @@ EVP_PKEY *EVP_PKCS82PKEY(const PKCS8_PRIV_KEY_INFO *p8) {
 
 PKCS8_PRIV_KEY_INFO *EVP_PKEY2PKCS8(const EVP_PKEY *pkey) {
   CBB cbb;
-  uint8_t *der = NULL;
+  uint8_t *der = nullptr;
   size_t der_len;
   if (!CBB_init(&cbb, 0) || !EVP_marshal_private_key(&cbb, pkey) ||
       !CBB_finish(&cbb, &der, &der_len) || der_len > LONG_MAX) {
     CBB_cleanup(&cbb);
     OPENSSL_PUT_ERROR(PKCS8, PKCS8_R_ENCODE_ERROR);
     OPENSSL_free(der);
-    return NULL;
+    return nullptr;
   }
 
   const uint8_t *p = der;
-  PKCS8_PRIV_KEY_INFO *p8 = d2i_PKCS8_PRIV_KEY_INFO(NULL, &p, (long)der_len);
-  if (p8 == NULL || p != der + der_len) {
+  PKCS8_PRIV_KEY_INFO *p8 = d2i_PKCS8_PRIV_KEY_INFO(nullptr, &p, (long)der_len);
+  if (p8 == nullptr || p != der + der_len) {
     PKCS8_PRIV_KEY_INFO_free(p8);
     OPENSSL_PUT_ERROR(PKCS8, PKCS8_R_DECODE_ERROR);
     goto err;
@@ -107,21 +112,21 @@ PKCS8_PRIV_KEY_INFO *EVP_PKEY2PKCS8(const EVP_PKEY *pkey) {
 
 err:
   OPENSSL_free(der);
-  return NULL;
+  return nullptr;
 }
 
 PKCS8_PRIV_KEY_INFO *PKCS8_decrypt(X509_SIG *pkcs8, const char *pass,
                                    int pass_len_in) {
   size_t pass_len;
-  if (pass_len_in == -1 && pass != NULL) {
+  if (pass_len_in == -1 && pass != nullptr) {
     pass_len = strlen(pass);
   } else {
     pass_len = (size_t)pass_len_in;
   }
 
-  PKCS8_PRIV_KEY_INFO *ret = NULL;
-  EVP_PKEY *pkey = NULL;
-  uint8_t *in = NULL;
+  PKCS8_PRIV_KEY_INFO *ret = nullptr;
+  EVP_PKEY *pkey = nullptr;
+  uint8_t *in = nullptr;
 
   // Convert the legacy ASN.1 object to a byte string.
   int in_len = i2d_X509_SIG(pkcs8, &in);
@@ -132,7 +137,7 @@ PKCS8_PRIV_KEY_INFO *PKCS8_decrypt(X509_SIG *pkcs8, const char *pass,
   CBS cbs;
   CBS_init(&cbs, in, in_len);
   pkey = PKCS8_parse_encrypted_private_key(&cbs, pass, pass_len);
-  if (pkey == NULL || CBS_len(&cbs) != 0) {
+  if (pkey == nullptr || CBS_len(&cbs) != 0) {
     goto err;
   }
 
@@ -148,7 +153,7 @@ X509_SIG *PKCS8_encrypt(int pbe_nid, const EVP_CIPHER *cipher, const char *pass,
                         int pass_len_in, const uint8_t *salt, size_t salt_len,
                         int iterations, PKCS8_PRIV_KEY_INFO *p8inf) {
   size_t pass_len;
-  if (pass_len_in == -1 && pass != NULL) {
+  if (pass_len_in == -1 && pass != nullptr) {
     pass_len = strlen(pass);
   } else {
     pass_len = (size_t)pass_len_in;
@@ -156,12 +161,12 @@ X509_SIG *PKCS8_encrypt(int pbe_nid, const EVP_CIPHER *cipher, const char *pass,
 
   // Parse out the private key.
   EVP_PKEY *pkey = EVP_PKCS82PKEY(p8inf);
-  if (pkey == NULL) {
-    return NULL;
+  if (pkey == nullptr) {
+    return nullptr;
   }
 
-  X509_SIG *ret = NULL;
-  uint8_t *der = NULL;
+  X509_SIG *ret = nullptr;
+  uint8_t *der = nullptr;
   const uint8_t *ptr;
   size_t der_len;
   CBB cbb;
@@ -176,11 +181,11 @@ X509_SIG *PKCS8_encrypt(int pbe_nid, const EVP_CIPHER *cipher, const char *pass,
 
   // Convert back to legacy ASN.1 objects.
   ptr = der;
-  ret = d2i_X509_SIG(NULL, &ptr, der_len);
-  if (ret == NULL || ptr != der + der_len) {
+  ret = d2i_X509_SIG(nullptr, &ptr, der_len);
+  if (ret == nullptr || ptr != der + der_len) {
     OPENSSL_PUT_ERROR(PKCS8, ERR_R_INTERNAL_ERROR);
     X509_SIG_free(ret);
-    ret = NULL;
+    ret = nullptr;
   }
 
 err:
@@ -188,6 +193,8 @@ err:
   EVP_PKEY_free(pkey);
   return ret;
 }
+
+namespace {
 
 struct pkcs12_context {
   EVP_PKEY **out_key;
@@ -198,14 +205,14 @@ struct pkcs12_context {
 
 // PKCS12_handle_sequence parses a BER-encoded SEQUENCE of elements in a PKCS#12
 // structure.
-static int PKCS12_handle_sequence(
-    CBS *sequence, struct pkcs12_context *ctx,
-    int (*handle_element)(CBS *cbs, struct pkcs12_context *ctx)) {
-  uint8_t *storage = NULL;
+int PKCS12_handle_sequence(CBS *sequence, struct pkcs12_context *ctx,
+                           int (*handle_element)(CBS *cbs,
+                                                 struct pkcs12_context *ctx)) {
+  uint8_t *storage = nullptr;
   CBS in;
   int ret = 0;
 
-  // Although a BER->DER conversion is done at the beginning of |PKCS12_parse|,
+  // Although a BER->DER conversion is done at the beginning of `PKCS12_parse`,
   // the ASN.1 data gets wrapped in OCTETSTRINGs and/or encrypted and the
   // conversion cannot see through those wrappings. So each time we step
   // through one we need to convert to DER again.
@@ -264,12 +271,12 @@ static const uint8_t kX509Certificate[] = {0x2a, 0x86, 0x48, 0x86, 0xf7,
                                            0x0d, 0x01, 0x09, 0x16, 0x01};
 
 // parse_bag_attributes parses the bagAttributes field of a SafeBag structure.
-// It sets |*out_friendly_name| to a newly-allocated copy of the friendly name,
+// It sets `*out_friendly_name` to a newly-allocated copy of the friendly name,
 // encoded as a UTF-8 string, or NULL if there is none. It returns one on
 // success and zero on error.
-static int parse_bag_attributes(CBS *attrs, uint8_t **out_friendly_name,
-                                size_t *out_friendly_name_len) {
-  *out_friendly_name = NULL;
+int parse_bag_attributes(CBS *attrs, uint8_t **out_friendly_name,
+                         size_t *out_friendly_name_len) {
+  *out_friendly_name = nullptr;
   *out_friendly_name_len = 0;
 
   // See https://tools.ietf.org/html/rfc7292#section-4.2.
@@ -284,7 +291,7 @@ static int parse_bag_attributes(CBS *attrs, uint8_t **out_friendly_name,
     if (CBS_mem_equal(&oid, kFriendlyName, sizeof(kFriendlyName))) {
       // See https://tools.ietf.org/html/rfc2985, section 5.5.1.
       CBS value;
-      if (*out_friendly_name != NULL ||
+      if (*out_friendly_name != nullptr ||
           !CBS_get_asn1(&values, &value, CBS_ASN1_BMPSTRING) ||
           CBS_len(&values) != 0 || CBS_len(&value) == 0) {
         OPENSSL_PUT_ERROR(PKCS8, PKCS8_R_BAD_PKCS12_DATA);
@@ -314,14 +321,14 @@ static int parse_bag_attributes(CBS *attrs, uint8_t **out_friendly_name,
 
 err:
   OPENSSL_free(*out_friendly_name);
-  *out_friendly_name = NULL;
+  *out_friendly_name = nullptr;
   *out_friendly_name_len = 0;
   return 0;
 }
 
 // PKCS12_handle_safe_bag parses a single SafeBag element in a PKCS#12
 // structure.
-static int PKCS12_handle_safe_bag(CBS *safe_bag, struct pkcs12_context *ctx) {
+int PKCS12_handle_safe_bag(CBS *safe_bag, struct pkcs12_context *ctx) {
   CBS bag_id, wrapped_value, bag_attrs;
   if (!CBS_get_asn1(safe_bag, &bag_id, CBS_ASN1_OBJECT) ||
       !CBS_get_asn1(safe_bag, &wrapped_value,
@@ -330,7 +337,7 @@ static int PKCS12_handle_safe_bag(CBS *safe_bag, struct pkcs12_context *ctx) {
     return 0;
   }
   if (CBS_len(safe_bag) == 0) {
-    CBS_init(&bag_attrs, NULL, 0);
+    CBS_init(&bag_attrs, nullptr, 0);
   } else if (!CBS_get_asn1(safe_bag, &bag_attrs, CBS_ASN1_SET) ||
              CBS_len(safe_bag) != 0) {
     OPENSSL_PUT_ERROR(PKCS8, PKCS8_R_BAD_PKCS12_DATA);
@@ -351,7 +358,7 @@ static int PKCS12_handle_safe_bag(CBS *safe_bag, struct pkcs12_context *ctx) {
         is_key_bag ? EVP_parse_private_key(&wrapped_value)
                    : PKCS8_parse_encrypted_private_key(
                          &wrapped_value, ctx->password, ctx->password_len);
-    if (pkey == NULL) {
+    if (pkey == nullptr) {
       return 0;
     }
 
@@ -369,10 +376,13 @@ static int PKCS12_handle_safe_bag(CBS *safe_bag, struct pkcs12_context *ctx) {
     // See RFC 7292, section 4.2.3.
     CBS cert_bag, cert_type, wrapped_cert, cert;
     if (!CBS_get_asn1(&wrapped_value, &cert_bag, CBS_ASN1_SEQUENCE) ||
+        CBS_len(&wrapped_value) != 0 ||
         !CBS_get_asn1(&cert_bag, &cert_type, CBS_ASN1_OBJECT) ||
         !CBS_get_asn1(&cert_bag, &wrapped_cert,
                       CBS_ASN1_CONTEXT_SPECIFIC | CBS_ASN1_CONSTRUCTED | 0) ||
-        !CBS_get_asn1(&wrapped_cert, &cert, CBS_ASN1_OCTETSTRING)) {
+        CBS_len(&cert_bag) != 0 ||
+        !CBS_get_asn1(&wrapped_cert, &cert, CBS_ASN1_OCTETSTRING) ||
+        CBS_len(&wrapped_cert) != 0) {
       OPENSSL_PUT_ERROR(PKCS8, PKCS8_R_BAD_PKCS12_DATA);
       return 0;
     }
@@ -389,7 +399,7 @@ static int PKCS12_handle_safe_bag(CBS *safe_bag, struct pkcs12_context *ctx) {
     }
 
     const uint8_t *inp = CBS_data(&cert);
-    X509 *x509 = d2i_X509(NULL, &inp, (long)CBS_len(&cert));
+    X509 *x509 = d2i_X509(nullptr, &inp, (long)CBS_len(&cert));
     if (!x509) {
       OPENSSL_PUT_ERROR(PKCS8, PKCS8_R_BAD_PKCS12_DATA);
       return 0;
@@ -432,11 +442,10 @@ static const uint8_t kPKCS7EncryptedData[] = {0x2a, 0x86, 0x48, 0x86, 0xf7,
 
 // PKCS12_handle_content_info parses a single PKCS#7 ContentInfo element in a
 // PKCS#12 structure.
-static int PKCS12_handle_content_info(CBS *content_info,
-                                      struct pkcs12_context *ctx) {
+int PKCS12_handle_content_info(CBS *content_info, struct pkcs12_context *ctx) {
   CBS content_type, wrapped_contents, contents;
   int ret = 0;
-  uint8_t *storage = NULL;
+  uint8_t *storage = nullptr;
 
   if (!CBS_get_asn1(content_info, &content_type, CBS_ASN1_OBJECT) ||
       !CBS_get_asn1(content_info, &wrapped_contents,
@@ -509,10 +518,9 @@ err:
   return ret;
 }
 
-static int pkcs12_check_mac(int *out_mac_ok, const char *password,
-                            size_t password_len, const CBS *salt,
-                            uint32_t iterations, const EVP_MD *md,
-                            const CBS *authsafes, const CBS *expected_mac) {
+int pkcs12_check_mac(int *out_mac_ok, const char *password, size_t password_len,
+                     const CBS *salt, uint32_t iterations, const EVP_MD *md,
+                     const CBS *authsafes, const CBS *expected_mac) {
   int ret = 0;
   uint8_t hmac_key[EVP_MAX_MD_SIZE];
   if (!pkcs12_key_gen(password, password_len, CBS_data(salt), CBS_len(salt),
@@ -523,8 +531,8 @@ static int pkcs12_check_mac(int *out_mac_ok, const char *password,
 
   uint8_t hmac[EVP_MAX_MD_SIZE];
   unsigned hmac_len;
-  if (NULL == HMAC(md, hmac_key, EVP_MD_size(md), CBS_data(authsafes),
-                   CBS_len(authsafes), hmac, &hmac_len)) {
+  if (nullptr == HMAC(md, hmac_key, EVP_MD_size(md), CBS_data(authsafes),
+                      CBS_len(authsafes), hmac, &hmac_len)) {
     goto err;
   }
 
@@ -539,10 +547,12 @@ err:
   return ret;
 }
 
+}  // namespace
+
 
 int PKCS12_get_key_and_certs(EVP_PKEY **out_key, STACK_OF(X509) *out_certs,
                              CBS *ber_in, const char *password) {
-  uint8_t *storage = NULL;
+  uint8_t *storage = nullptr;
   CBS in, pfx, mac_data, authsafe, content_type, wrapped_authsafes, authsafes;
   uint64_t version;
   int ret = 0;
@@ -555,7 +565,7 @@ int PKCS12_get_key_and_certs(EVP_PKEY **out_key, STACK_OF(X509) *out_certs,
     return 0;
   }
 
-  *out_key = NULL;
+  *out_key = nullptr;
   OPENSSL_memset(&ctx, 0, sizeof(ctx));
 
   // See ftp://ftp.rsasecurity.com/pub/pkcs/pkcs-12/pkcs-12v1.pdf, section
@@ -581,7 +591,8 @@ int PKCS12_get_key_and_certs(EVP_PKEY **out_key, STACK_OF(X509) *out_certs,
     goto err;
   }
 
-  if (!CBS_get_asn1(&pfx, &mac_data, CBS_ASN1_SEQUENCE)) {
+  if (!CBS_get_asn1(&pfx, &mac_data, CBS_ASN1_SEQUENCE) ||  //
+      CBS_len(&pfx) != 0) {
     OPENSSL_PUT_ERROR(PKCS8, PKCS8_R_BAD_PKCS12_DATA);
     goto err;
   }
@@ -590,7 +601,8 @@ int PKCS12_get_key_and_certs(EVP_PKEY **out_key, STACK_OF(X509) *out_certs,
   // https://tools.ietf.org/html/rfc2315#section-7.
   if (!CBS_get_asn1(&authsafe, &content_type, CBS_ASN1_OBJECT) ||
       !CBS_get_asn1(&authsafe, &wrapped_authsafes,
-                    CBS_ASN1_CONTEXT_SPECIFIC | CBS_ASN1_CONSTRUCTED | 0)) {
+                    CBS_ASN1_CONTEXT_SPECIFIC | CBS_ASN1_CONSTRUCTED | 0) ||
+      CBS_len(&authsafe) != 0) {
     OPENSSL_PUT_ERROR(PKCS8, PKCS8_R_BAD_PKCS12_DATA);
     goto err;
   }
@@ -602,7 +614,8 @@ int PKCS12_get_key_and_certs(EVP_PKEY **out_key, STACK_OF(X509) *out_certs,
     goto err;
   }
 
-  if (!CBS_get_asn1(&wrapped_authsafes, &authsafes, CBS_ASN1_OCTETSTRING)) {
+  if (!CBS_get_asn1(&wrapped_authsafes, &authsafes, CBS_ASN1_OCTETSTRING) ||
+      CBS_len(&wrapped_authsafes) != 0) {
     OPENSSL_PUT_ERROR(PKCS8, PKCS8_R_BAD_PKCS12_DATA);
     goto err;
   }
@@ -610,7 +623,7 @@ int PKCS12_get_key_and_certs(EVP_PKEY **out_key, STACK_OF(X509) *out_certs,
   ctx.out_key = out_key;
   ctx.out_certs = out_certs;
   ctx.password = password;
-  ctx.password_len = password != NULL ? strlen(password) : 0;
+  ctx.password_len = password != nullptr ? strlen(password) : 0;
 
   // Verify the MAC.
   {
@@ -621,11 +634,12 @@ int PKCS12_get_key_and_certs(EVP_PKEY **out_key, STACK_OF(X509) *out_certs,
     }
 
     const EVP_MD *md = EVP_parse_digest_algorithm(&mac);
-    if (md == NULL) {
+    if (md == nullptr) {
       goto err;
     }
 
     if (!CBS_get_asn1(&mac, &expected_mac, CBS_ASN1_OCTETSTRING) ||
+        CBS_len(&mac) != 0 ||
         !CBS_get_asn1(&mac_data, &salt, CBS_ASN1_OCTETSTRING)) {
       OPENSSL_PUT_ERROR(PKCS8, PKCS8_R_BAD_PKCS12_DATA);
       goto err;
@@ -636,7 +650,8 @@ int PKCS12_get_key_and_certs(EVP_PKEY **out_key, STACK_OF(X509) *out_certs,
     if (CBS_len(&mac_data) > 0) {
       uint64_t iterations_u64;
       if (!CBS_get_asn1_uint64(&mac_data, &iterations_u64) ||
-          !pkcs12_iterations_acceptable(iterations_u64)) {
+          !pkcs12_iterations_acceptable(iterations_u64) ||
+          CBS_len(&mac_data) != 0) {
         OPENSSL_PUT_ERROR(PKCS8, PKCS8_R_BAD_PKCS12_DATA);
         goto err;
       }
@@ -654,7 +669,7 @@ int PKCS12_get_key_and_certs(EVP_PKEY **out_key, STACK_OF(X509) *out_certs,
       // array for "no password". OpenSSL considers a non-NULL password as {0,
       // 0} and a NULL password as {}. It then, in high-level PKCS#12 parsing
       // code, tries both options. We match this behavior.
-      ctx.password = ctx.password != NULL ? NULL : "";
+      ctx.password = ctx.password != nullptr ? nullptr : "";
       if (!pkcs12_check_mac(&mac_ok, ctx.password, ctx.password_len, &salt,
                             iterations, md, &authsafes, &expected_mac)) {
         goto err;
@@ -677,7 +692,7 @@ err:
   OPENSSL_free(storage);
   if (!ret) {
     EVP_PKEY_free(*out_key);
-    *out_key = NULL;
+    *out_key = nullptr;
     while (sk_X509_num(out_certs) > original_out_certs_len) {
       X509 *x509 = sk_X509_pop(out_certs);
       X509_free(x509);
@@ -687,7 +702,7 @@ err:
   return ret;
 }
 
-void PKCS12_PBE_add(void) {}
+void PKCS12_PBE_add() {}
 
 struct pkcs12_st {
   uint8_t *ber_bytes;
@@ -696,16 +711,16 @@ struct pkcs12_st {
 
 PKCS12 *d2i_PKCS12(PKCS12 **out_p12, const uint8_t **ber_bytes,
                    size_t ber_len) {
-  PKCS12 *p12 = reinterpret_cast<PKCS12 *>(OPENSSL_malloc(sizeof(PKCS12)));
+  PKCS12 *p12 = New<PKCS12>();
   if (!p12) {
-    return NULL;
+    return nullptr;
   }
 
   p12->ber_bytes =
       reinterpret_cast<uint8_t *>(OPENSSL_memdup(*ber_bytes, ber_len));
   if (!p12->ber_bytes) {
-    OPENSSL_free(p12);
-    return NULL;
+    Delete(p12);
+    return nullptr;
   }
 
   p12->ber_len = ber_len;
@@ -724,11 +739,11 @@ PKCS12 *d2i_PKCS12_bio(BIO *bio, PKCS12 **out_p12) {
   BUF_MEM *buf;
   const uint8_t *dummy;
   static const size_t kMaxSize = 256 * 1024;
-  PKCS12 *ret = NULL;
+  PKCS12 *ret = nullptr;
 
   buf = BUF_MEM_new();
-  if (buf == NULL) {
-    return NULL;
+  if (buf == nullptr) {
+    return nullptr;
   }
   if (BUF_MEM_grow(buf, 8192) == 0) {
     goto out;
@@ -775,7 +790,7 @@ PKCS12 *d2i_PKCS12_fp(FILE *fp, PKCS12 **out_p12) {
 
   bio = BIO_new_fp(fp, 0 /* don't take ownership */);
   if (!bio) {
-    return NULL;
+    return nullptr;
   }
 
   ret = d2i_PKCS12_bio(bio, out_p12);
@@ -789,14 +804,14 @@ int i2d_PKCS12(const PKCS12 *p12, uint8_t **out) {
     return -1;
   }
 
-  if (out == NULL) {
+  if (out == nullptr) {
     return (int)p12->ber_len;
   }
 
-  if (*out == NULL) {
+  if (*out == nullptr) {
     *out = reinterpret_cast<uint8_t *>(
         OPENSSL_memdup(p12->ber_bytes, p12->ber_len));
-    if (*out == NULL) {
+    if (*out == nullptr) {
       return -1;
     }
   } else {
@@ -812,7 +827,7 @@ int i2d_PKCS12_bio(BIO *bio, const PKCS12 *p12) {
 
 int i2d_PKCS12_fp(FILE *fp, const PKCS12 *p12) {
   BIO *bio = BIO_new_fp(fp, 0 /* don't take ownership */);
-  if (bio == NULL) {
+  if (bio == nullptr) {
     return 0;
   }
 
@@ -824,16 +839,16 @@ int i2d_PKCS12_fp(FILE *fp, const PKCS12 *p12) {
 int PKCS12_parse(const PKCS12 *p12, const char *password, EVP_PKEY **out_pkey,
                  X509 **out_cert, STACK_OF(X509) **out_ca_certs) {
   CBS ber_bytes;
-  STACK_OF(X509) *ca_certs = NULL;
+  STACK_OF(X509) *ca_certs = nullptr;
   char ca_certs_alloced = 0;
 
-  if (out_ca_certs != NULL && *out_ca_certs != NULL) {
+  if (out_ca_certs != nullptr && *out_ca_certs != nullptr) {
     ca_certs = *out_ca_certs;
   }
 
   if (!ca_certs) {
     ca_certs = sk_X509_new_null();
-    if (ca_certs == NULL) {
+    if (ca_certs == nullptr) {
       return 0;
     }
     ca_certs_alloced = 1;
@@ -848,10 +863,10 @@ int PKCS12_parse(const PKCS12 *p12, const char *password, EVP_PKEY **out_pkey,
   }
 
   // OpenSSL selects the last certificate which matches the private key as
-  // |out_cert|.
-  *out_cert = NULL;
+  // `out_cert`.
+  *out_cert = nullptr;
   size_t num_certs = sk_X509_num(ca_certs);
-  if (*out_pkey != NULL && num_certs > 0) {
+  if (*out_pkey != nullptr && num_certs > 0) {
     for (size_t i = num_certs - 1; i < num_certs; i--) {
       X509 *cert = sk_X509_value(ca_certs, i);
       if (X509_check_private_key(cert, *out_pkey)) {
@@ -874,19 +889,19 @@ int PKCS12_parse(const PKCS12 *p12, const char *password, EVP_PKEY **out_pkey,
 
 int PKCS12_verify_mac(const PKCS12 *p12, const char *password,
                       int password_len) {
-  if (password == NULL) {
+  if (password == nullptr) {
     if (password_len != 0) {
       return 0;
     }
   } else if (password_len != -1 &&
              (password[password_len] != 0 ||
-              OPENSSL_memchr(password, 0, password_len) != NULL)) {
+              OPENSSL_memchr(password, 0, password_len) != nullptr)) {
     return 0;
   }
 
-  EVP_PKEY *pkey = NULL;
-  X509 *cert = NULL;
-  if (!PKCS12_parse(p12, password, &pkey, &cert, NULL)) {
+  EVP_PKEY *pkey = nullptr;
+  X509 *cert = nullptr;
+  if (!PKCS12_parse(p12, password, &pkey, &cert, nullptr)) {
     ERR_clear_error();
     return 0;
   }
@@ -897,11 +912,13 @@ int PKCS12_verify_mac(const PKCS12 *p12, const char *password,
   return 1;
 }
 
+namespace {
+
 // add_bag_attributes adds the bagAttributes field of a SafeBag structure,
 // containing the specified friendlyName and localKeyId attributes.
-static int add_bag_attributes(CBB *bag, const char *name, size_t name_len,
-                              const uint8_t *key_id, size_t key_id_len) {
-  if (name == NULL && key_id_len == 0) {
+int add_bag_attributes(CBB *bag, const char *name, size_t name_len,
+                       const uint8_t *key_id, size_t key_id_len) {
+  if (name == nullptr && key_id_len == 0) {
     return 1;  // Omit the OPTIONAL SET.
   }
   // See https://tools.ietf.org/html/rfc7292#section-4.2.
@@ -942,8 +959,8 @@ static int add_bag_attributes(CBB *bag, const char *name, size_t name_len,
   return CBB_flush_asn1_set_of(&attrs) && CBB_flush(bag);
 }
 
-static int add_cert_bag(CBB *cbb, X509 *cert, const char *name,
-                        const uint8_t *key_id, size_t key_id_len) {
+int add_cert_bag(CBB *cbb, const X509 *cert, const char *name,
+                 const uint8_t *key_id, size_t key_id_len) {
   CBB bag, bag_contents, cert_bag, wrapped_cert, cert_value;
   if (  // See https://tools.ietf.org/html/rfc7292#section-4.2.
       !CBB_add_asn1(cbb, &bag, CBS_ASN1_SEQUENCE) ||
@@ -961,7 +978,7 @@ static int add_cert_bag(CBB *cbb, X509 *cert, const char *name,
     return 0;
   }
   uint8_t *buf;
-  int len = i2d_X509(cert, NULL);
+  int len = i2d_X509(cert, nullptr);
 
   int int_name_len = 0;
   const char *cert_name = (const char *)X509_alias_get0(cert, &int_name_len);
@@ -985,19 +1002,20 @@ static int add_cert_bag(CBB *cbb, X509 *cert, const char *name,
   return 1;
 }
 
-static int add_cert_safe_contents(CBB *cbb, X509 *cert,
-                                  const STACK_OF(X509) *chain, const char *name,
-                                  const uint8_t *key_id, size_t key_id_len) {
+int add_cert_safe_contents(CBB *cbb, const X509 *cert,
+                           const STACK_OF(X509) *chain, const char *name,
+                           const uint8_t *key_id, size_t key_id_len) {
   CBB safe_contents;
   if (!CBB_add_asn1(cbb, &safe_contents, CBS_ASN1_SEQUENCE) ||
-      (cert != NULL &&
+      (cert != nullptr &&
        !add_cert_bag(&safe_contents, cert, name, key_id, key_id_len))) {
     return 0;
   }
 
   for (size_t i = 0; i < sk_X509_num(chain); i++) {
     // Only the leaf certificate gets attributes.
-    if (!add_cert_bag(&safe_contents, sk_X509_value(chain, i), NULL, NULL, 0)) {
+    if (!add_cert_bag(&safe_contents, sk_X509_value(chain, i), nullptr, nullptr,
+                      0)) {
       return 0;
     }
   }
@@ -1005,20 +1023,18 @@ static int add_cert_safe_contents(CBB *cbb, X509 *cert,
   return CBB_flush(cbb);
 }
 
-// add_encrypted_data encrypts |in| with |pbe_nid| and |pbe_cipher|, writing the
-// result to |out|. It returns one on success and zero on error. |pbe_nid| and
-// |pbe_cipher| are interpreted as in |PKCS8_encrypt|.
-static int add_encrypted_data(CBB *out, int pbe_nid,
-                              const EVP_CIPHER *pbe_cipher,
-                              const char *password, size_t password_len,
-                              uint32_t iterations, const uint8_t *in,
-                              size_t in_len) {
+// add_encrypted_data encrypts `in` with `pbe_nid` and `pbe_cipher`, writing the
+// result to `out`. It returns one on success and zero on error. `pbe_nid` and
+// `pbe_cipher` are interpreted as in `PKCS8_encrypt`.
+int add_encrypted_data(CBB *out, int pbe_nid, const EVP_CIPHER *pbe_cipher,
+                       const char *password, size_t password_len,
+                       uint32_t iterations, const uint8_t *in, size_t in_len) {
   uint8_t salt[PKCS5_SALT_LEN];
   if (!RAND_bytes(salt, sizeof(salt))) {
     return 0;
   }
 
-  bssl::ScopedEVP_CIPHER_CTX ctx;
+  ScopedEVP_CIPHER_CTX ctx;
   CBB content_info, wrapper, encrypted_data, encrypted_content_info,
       encrypted_content;
   if (  // Add the ContentInfo wrapping.
@@ -1053,10 +1069,10 @@ static int add_encrypted_data(CBB *out, int pbe_nid,
   }
 
   uint8_t *ptr;
-  int n1, n2;
+  size_t n1, n2;
   if (!CBB_reserve(&encrypted_content, &ptr, max_out) ||
-      !EVP_CipherUpdate(ctx.get(), ptr, &n1, in, in_len) ||
-      !EVP_CipherFinal_ex(ctx.get(), ptr + n1, &n2) ||
+      !EVP_CipherUpdate_ex(ctx.get(), ptr, &n1, max_out, in, in_len) ||
+      !EVP_CipherFinal_ex2(ctx.get(), ptr + n1, &n2, max_out - n1) ||
       !CBB_did_write(&encrypted_content, n1 + n2) || !CBB_flush(out)) {
     return 0;
   }
@@ -1064,8 +1080,10 @@ static int add_encrypted_data(CBB *out, int pbe_nid,
   return 1;
 }
 
+}  // namespace
+
 PKCS12 *PKCS12_create(const char *password, const char *name,
-                      const EVP_PKEY *pkey, X509 *cert,
+                      const EVP_PKEY *pkey, const X509 *cert,
                       const STACK_OF(X509) *chain, int key_nid, int cert_nid,
                       int iterations, int mac_iterations, int key_type) {
   if (key_nid == 0) {
@@ -1083,21 +1101,23 @@ PKCS12 *PKCS12_create(const char *password, const char *name,
   if (  // In OpenSSL, this specifies a non-standard Microsoft key usage
         // extension which we do not currently support.
       key_type != 0 ||
+      // Negative iteration counts are invalid.
+      iterations < 0 ||
       // In OpenSSL, -1 here means to omit the MAC, which we do not
       // currently support. Omitting it is also invalid for a password-based
       // PKCS#12 file.
       mac_iterations < 0 ||
       // Don't encode empty objects.
-      (pkey == NULL && cert == NULL && sk_X509_num(chain) == 0)) {
+      (pkey == nullptr && cert == nullptr && sk_X509_num(chain) == 0)) {
     OPENSSL_PUT_ERROR(PKCS8, PKCS8_R_UNSUPPORTED_OPTIONS);
-    return 0;
+    return nullptr;
   }
 
   // PKCS#12 is a very confusing recursive data format, built out of another
   // recursive data format. Section 5.1 of RFC 7292 describes the encoding
   // algorithm, but there is no clear overview. A quick summary:
   //
-  // PKCS#7 defines a ContentInfo structure, which is a overgeneralized typed
+  // PKCS#7 defines a ContentInfo structure, which is an overgeneralized typed
   // combinator structure for applying cryptography. We care about two types. A
   // data ContentInfo contains an OCTET STRING and is a leaf node of the
   // combinator tree. An encrypted-data ContentInfo contains encryption
@@ -1123,25 +1143,25 @@ PKCS12 *PKCS12_create(const char *password, const char *name,
   // key-specific encryption container, PKCS8ShroudedKeyBag, which is used
   // instead.
 
-  // Note that |password| may be NULL to specify no password, rather than the
+  // Note that `password` may be NULL to specify no password, rather than the
   // empty string. They are encoded differently in PKCS#12. (One is the empty
   // byte array and the other is NUL-terminated UCS-2.)
-  size_t password_len = password != NULL ? strlen(password) : 0;
+  size_t password_len = password != nullptr ? strlen(password) : 0;
 
   uint8_t key_id[EVP_MAX_MD_SIZE];
   unsigned key_id_len = 0;
-  if (cert != NULL && pkey != NULL) {
+  if (cert != nullptr && pkey != nullptr) {
     if (!X509_check_private_key(cert, pkey) ||
         // Matching OpenSSL, use the SHA-1 hash of the certificate as the local
         // key ID. Some PKCS#12 consumers require one to connect the private key
         // and certificate.
         !X509_digest(cert, EVP_sha1(), key_id, &key_id_len)) {
-      return 0;
+      return nullptr;
     }
   }
 
   // See https://tools.ietf.org/html/rfc7292#section-4.
-  PKCS12 *ret = NULL;
+  PKCS12 *ret = nullptr;
   CBB cbb, pfx, auth_safe, auth_safe_wrapper, auth_safe_data, content_infos;
   uint8_t mac_key[EVP_MAX_MD_SIZE];
   if (!CBB_init(&cbb, 0) || !CBB_add_asn1(&cbb, &pfx, CBS_ASN1_SEQUENCE) ||
@@ -1154,7 +1174,7 @@ PKCS12 *PKCS12_create(const char *password, const char *name,
                     CBS_ASN1_CONSTRUCTED | CBS_ASN1_CONTEXT_SPECIFIC | 0) ||
       !CBB_add_asn1(&auth_safe_wrapper, &auth_safe_data,
                     CBS_ASN1_OCTETSTRING) ||
-      // See https://tools.ietf.org/html/rfc7292#section-4.1. |auth_safe|'s
+      // See https://tools.ietf.org/html/rfc7292#section-4.1. `auth_safe`'s
       // contains a SEQUENCE of ContentInfos.
       !CBB_add_asn1(&auth_safe_data, &content_infos, CBS_ASN1_SEQUENCE)) {
     goto err;
@@ -1162,7 +1182,7 @@ PKCS12 *PKCS12_create(const char *password, const char *name,
 
   // If there are any certificates, place them in CertBags wrapped in a single
   // encrypted ContentInfo.
-  if (cert != NULL || sk_X509_num(chain) > 0) {
+  if (cert != nullptr || sk_X509_num(chain) > 0) {
     if (cert_nid < 0) {
       // Place the certificates in an unencrypted ContentInfo. This could be
       // more compactly-encoded by reusing the same ContentInfo as the key, but
@@ -1208,7 +1228,7 @@ PKCS12 *PKCS12_create(const char *password, const char *name,
   // wrapped in an unencrypted ContentInfo. (One could also place it in a KeyBag
   // inside an encrypted ContentInfo, but OpenSSL does not do this and some
   // PKCS#12 consumers do not support KeyBags.)
-  if (pkey != NULL) {
+  if (pkey != nullptr) {
     CBB content_info, wrapper, data, safe_contents, bag, bag_contents;
     if (  // Add another data ContentInfo.
         !CBB_add_asn1(&content_infos, &content_info, CBS_ASN1_SEQUENCE) ||
@@ -1244,7 +1264,7 @@ PKCS12 *PKCS12_create(const char *password, const char *name,
                         CBS_ASN1_CONSTRUCTED | CBS_ASN1_CONTEXT_SPECIFIC | 0) ||
           !PKCS8_marshal_encrypted_private_key(
               &bag_contents, key_nid, cipher, password, password_len,
-              NULL /* generate a random salt */,
+              nullptr /* generate a random salt */,
               0 /* use default salt length */, iterations, pkey)) {
         goto err;
       }
@@ -1261,7 +1281,7 @@ PKCS12 *PKCS12_create(const char *password, const char *name,
 
   {
     // Compute the MAC. Match OpenSSL in using SHA-1 as the hash function. The
-    // MAC covers |auth_safe_data|.
+    // MAC covers `auth_safe_data`.
     const EVP_MD *mac_md = EVP_sha1();
     uint8_t mac_salt[PKCS5_SALT_LEN];
     uint8_t mac[EVP_MAX_MD_SIZE];
@@ -1299,10 +1319,10 @@ PKCS12 *PKCS12_create(const char *password, const char *name,
       goto err;
     }
 
-    ret = reinterpret_cast<PKCS12 *>(OPENSSL_malloc(sizeof(PKCS12)));
-    if (ret == NULL || !CBB_finish(&cbb, &ret->ber_bytes, &ret->ber_len)) {
-      OPENSSL_free(ret);
-      ret = NULL;
+    ret = New<PKCS12>();
+    if (ret == nullptr || !CBB_finish(&cbb, &ret->ber_bytes, &ret->ber_len)) {
+      Delete(ret);
+      ret = nullptr;
       goto err;
     }
   }
@@ -1314,9 +1334,9 @@ err:
 }
 
 void PKCS12_free(PKCS12 *p12) {
-  if (p12 == NULL) {
+  if (p12 == nullptr) {
     return;
   }
   OPENSSL_free(p12->ber_bytes);
-  OPENSSL_free(p12);
+  Delete(p12);
 }

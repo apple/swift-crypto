@@ -15,20 +15,28 @@
 #include <CCryptoBoringSSL_bytestring.h>
 
 #include <assert.h>
+#include <inttypes.h>
 #include <limits.h>
+#include <stdio.h>
 #include <string.h>
+
+#include <algorithm>
 
 #include <CCryptoBoringSSL_err.h>
 #include <CCryptoBoringSSL_mem.h>
 
 #include "../internal.h"
+#include "../mem_internal.h"
+#include "internal.h"
 
+
+using namespace bssl;
 
 void CBB_zero(CBB *cbb) { OPENSSL_memset(cbb, 0, sizeof(CBB)); }
 
 static void cbb_init(CBB *cbb, uint8_t *buf, size_t cap, int can_resize) {
   cbb->is_child = 0;
-  cbb->child = NULL;
+  cbb->child = nullptr;
   cbb->u.base.buf = buf;
   cbb->u.base.len = 0;
   cbb->u.base.cap = cap;
@@ -40,7 +48,7 @@ int CBB_init(CBB *cbb, size_t initial_capacity) {
   CBB_zero(cbb);
 
   uint8_t *buf = reinterpret_cast<uint8_t *>(OPENSSL_malloc(initial_capacity));
-  if (initial_capacity > 0 && buf == NULL) {
+  if (initial_capacity > 0 && buf == nullptr) {
     return 0;
   }
 
@@ -55,8 +63,8 @@ int CBB_init_fixed(CBB *cbb, uint8_t *buf, size_t len) {
 }
 
 void CBB_cleanup(CBB *cbb) {
-  // Child |CBB|s are non-owning. They are implicitly discarded and should not
-  // be used with |CBB_cleanup| or |ScopedCBB|.
+  // Child `CBB`s are non-owning. They are implicitly discarded and should not
+  // be used with `CBB_cleanup` or `ScopedCBB`.
   assert(!cbb->is_child);
   if (cbb->is_child) {
     return;
@@ -64,12 +72,14 @@ void CBB_cleanup(CBB *cbb) {
 
   if (cbb->u.base.can_resize) {
     OPENSSL_free(cbb->u.base.buf);
+    cbb->u.base.buf = nullptr;
   }
 }
 
 static int cbb_buffer_reserve(struct cbb_buffer_st *base, uint8_t **out,
                               size_t len) {
-  if (base == NULL) {
+  if (base == nullptr) {
+    OPENSSL_PUT_ERROR(CRYPTO, ERR_R_PASSED_NULL_PARAMETER);
     return 0;
   }
 
@@ -92,7 +102,7 @@ static int cbb_buffer_reserve(struct cbb_buffer_st *base, uint8_t **out,
     }
     uint8_t *newbuf =
         reinterpret_cast<uint8_t *>(OPENSSL_realloc(base->buf, newcap));
-    if (newbuf == NULL) {
+    if (newbuf == nullptr) {
       goto err;
     }
 
@@ -116,7 +126,7 @@ static int cbb_buffer_add(struct cbb_buffer_st *base, uint8_t **out,
   if (!cbb_buffer_reserve(base, out, len)) {
     return 0;
   }
-  // This will not overflow or |cbb_buffer_reserve| would have failed.
+  // This will not overflow or `cbb_buffer_reserve` would have failed.
   base->len += len;
   return 1;
 }
@@ -131,18 +141,19 @@ int CBB_finish(CBB *cbb, uint8_t **out_data, size_t *out_len) {
     return 0;
   }
 
-  if (cbb->u.base.can_resize && (out_data == NULL || out_len == NULL)) {
-    // |out_data| and |out_len| can only be NULL if the CBB is fixed.
+  if (cbb->u.base.can_resize && (out_data == nullptr || out_len == nullptr)) {
+    // `out_data` and `out_len` can only be NULL if the CBB is fixed.
+    OPENSSL_PUT_ERROR(CRYPTO, ERR_R_SHOULD_NOT_HAVE_BEEN_CALLED);
     return 0;
   }
 
-  if (out_data != NULL) {
+  if (out_data != nullptr) {
     *out_data = cbb->u.base.buf;
   }
-  if (out_len != NULL) {
+  if (out_len != nullptr) {
     *out_len = cbb->u.base.len;
   }
-  cbb->u.base.buf = NULL;
+  cbb->u.base.buf = nullptr;
   CBB_cleanup(cbb);
   return 1;
 }
@@ -155,41 +166,42 @@ static struct cbb_buffer_st *cbb_get_base(CBB *cbb) {
 }
 
 static void cbb_on_error(CBB *cbb) {
-  // Due to C's lack of destructors and |CBB|'s auto-flushing API, a failing
-  // |CBB|-taking function may leave a dangling pointer to a child |CBB|. As a
-  // result, the convention is callers may not write to |CBB|s that have failed.
-  // But, as a safety measure, we lock the |CBB| into an error state. Once the
-  // error bit is set, |cbb->child| will not be read.
+  // Due to C's lack of destructors and `CBB`'s auto-flushing API, a failing
+  // `CBB`-taking function may leave a dangling pointer to a child `CBB`. As a
+  // result, the convention is callers may not write to `CBB`s that have failed.
+  // But, as a safety measure, we lock the `CBB` into an error state. Once the
+  // error bit is set, `cbb->child` will not be read.
   //
-  // TODO(davidben): This still isn't quite ideal. A |CBB| function *outside*
-  // this file may originate an error while the |CBB| points to a local child.
+  // TODO(davidben): This still isn't quite ideal. A `CBB` function *outside*
+  // this file may originate an error while the `CBB` points to a local child.
   // In that case we don't set the error bit and are reliant on the error
-  // convention. Perhaps we allow |CBB_cleanup| on child |CBB|s and make every
-  // child's |CBB_cleanup| set the error bit if unflushed. That will be
+  // convention. Perhaps we allow `CBB_cleanup` on child `CBB`s and make every
+  // child's `CBB_cleanup` set the error bit if unflushed. That will be
   // convenient for C++ callers, but very tedious for C callers. So C callers
-  // perhaps should get a |CBB_on_error| function that can be, less tediously,
-  // stuck in a |goto err| block.
+  // perhaps should get a `CBB_on_error` function that can be, less tediously,
+  // stuck in a `goto err` block.
   cbb_get_base(cbb)->error = 1;
 
   // Clearing the pointer is not strictly necessary, but GCC's dangling pointer
-  // warning does not know |cbb->child| will not be read once |error| is set
+  // warning does not know `cbb->child` will not be read once `error` is set
   // above.
-  cbb->child = NULL;
+  cbb->child = nullptr;
 }
 
 // CBB_flush recurses and then writes out any pending length prefix. The
 // current length of the underlying base is taken to be the length of the
 // length-prefixed data.
 int CBB_flush(CBB *cbb) {
-  // If |base| has hit an error, the buffer is in an undefined state, so
-  // fail all following calls. In particular, |cbb->child| may point to invalid
+  // If `base` has hit an error, the buffer is in an undefined state, so
+  // fail all following calls. In particular, `cbb->child` may point to invalid
   // memory.
   struct cbb_buffer_st *base = cbb_get_base(cbb);
-  if (base == NULL || base->error) {
+  if (base == nullptr || base->error) {
+    OPENSSL_PUT_ERROR(CRYPTO, ERR_R_SHOULD_NOT_HAVE_BEEN_CALLED);
     return 0;
   }
 
-  if (cbb->child == NULL) {
+  if (cbb->child == nullptr) {
     // Nothing to flush.
     return 1;
   }
@@ -200,8 +212,11 @@ int CBB_flush(CBB *cbb) {
   size_t child_start = child->offset + child->pending_len_len;
 
   size_t len;
-  if (!CBB_flush(cbb->child) || child_start < child->offset ||
-      base->len < child_start) {
+  if (!CBB_flush(cbb->child)) {
+    goto err;
+  }
+  if (child_start < child->offset || base->len < child_start) {
+    OPENSSL_PUT_ERROR(CRYPTO, ERR_R_INTERNAL_ERROR);
     goto err;
   }
 
@@ -241,7 +256,7 @@ int CBB_flush(CBB *cbb) {
     if (len_len != 1) {
       // We need to move the contents along in order to make space.
       size_t extra_bytes = len_len - 1;
-      if (!cbb_buffer_add(base, NULL, extra_bytes)) {
+      if (!cbb_buffer_add(base, nullptr, extra_bytes)) {
         goto err;
       }
       OPENSSL_memmove(base->buf + child_start + extra_bytes,
@@ -260,8 +275,8 @@ int CBB_flush(CBB *cbb) {
     goto err;
   }
 
-  child->base = NULL;
-  cbb->child = NULL;
+  child->base = nullptr;
+  cbb->child = nullptr;
 
   return 1;
 
@@ -270,8 +285,8 @@ err:
   return 0;
 }
 
-const uint8_t *CBB_data(const CBB *cbb) {
-  assert(cbb->child == NULL);
+uint8_t *CBB_data(const CBB *cbb) {
+  assert(cbb->child == nullptr);
   if (cbb->is_child) {
     return cbb->u.child.base->buf + cbb->u.child.offset +
            cbb->u.child.pending_len_len;
@@ -280,7 +295,7 @@ const uint8_t *CBB_data(const CBB *cbb) {
 }
 
 size_t CBB_len(const CBB *cbb) {
-  assert(cbb->child == NULL);
+  assert(cbb->child == nullptr);
   if (cbb->is_child) {
     assert(cbb->u.child.offset + cbb->u.child.pending_len_len <=
            cbb->u.child.base->len);
@@ -292,7 +307,7 @@ size_t CBB_len(const CBB *cbb) {
 
 static int cbb_add_child(CBB *cbb, CBB *out_child, uint8_t len_len,
                          int is_asn1) {
-  assert(cbb->child == NULL);
+  assert(cbb->child == nullptr);
   assert(!is_asn1 || len_len == 1);
   struct cbb_buffer_st *base = cbb_get_base(cbb);
   size_t offset = base->len;
@@ -335,7 +350,7 @@ int CBB_add_u24_length_prefixed(CBB *cbb, CBB *out_contents) {
   return cbb_add_length_prefixed(cbb, out_contents, 3);
 }
 
-// add_base128_integer encodes |v| as a big-endian base-128 integer where the
+// add_base128_integer encodes `v` as a big-endian base-128 integer where the
 // high bit of each byte indicates where there is more data. This is the
 // encoding used in DER for both high tag number form and OID components.
 static int add_base128_integer(CBB *cbb, uint64_t v) {
@@ -361,6 +376,13 @@ static int add_base128_integer(CBB *cbb, uint64_t v) {
   return 1;
 }
 
+int bssl::cbb_add_decimal_ascii(CBB *out, uint64_t v) {
+  char buf[DECIMAL_SIZE(uint64_t) + 1];
+  snprintf(buf, sizeof(buf), "%" PRIu64, v);
+  return CBB_add_bytes(out, reinterpret_cast<const uint8_t *>(buf),
+                       strlen(buf));
+}
+
 int CBB_add_asn1(CBB *cbb, CBB *out_contents, CBS_ASN1_TAG tag) {
   if (!CBB_flush(cbb)) {
     return 0;
@@ -379,7 +401,7 @@ int CBB_add_asn1(CBB *cbb, CBB *out_contents, CBS_ASN1_TAG tag) {
     return 0;
   }
 
-  // Reserve one byte of length prefix. |CBB_flush| will finish it later.
+  // Reserve one byte of length prefix. `CBB_flush` will finish it later.
   return cbb_add_child(cbb, out_contents, /*len_len=*/1, /*is_asn1=*/1);
 }
 
@@ -419,7 +441,8 @@ int CBB_reserve(CBB *cbb, uint8_t **out_data, size_t len) {
 int CBB_did_write(CBB *cbb, size_t len) {
   struct cbb_buffer_st *base = cbb_get_base(cbb);
   size_t newlen = base->len + len;
-  if (cbb->child != NULL || newlen < base->len || newlen > base->cap) {
+  if (cbb->child != nullptr || newlen < base->len || newlen > base->cap) {
+    OPENSSL_PUT_ERROR(CRYPTO, ERR_R_SHOULD_NOT_HAVE_BEEN_CALLED);
     return 0;
   }
   base->len = newlen;
@@ -437,8 +460,9 @@ static int cbb_add_u(CBB *cbb, uint64_t v, size_t len_len) {
     v >>= 8;
   }
 
-  // |v| must fit in |len_len| bytes.
+  // `v` must fit in `len_len` bytes.
   if (v != 0) {
+    OPENSSL_PUT_ERROR(CRYPTO, ERR_R_OVERFLOW);
     cbb_on_error(cbb);
     return 0;
   }
@@ -462,6 +486,8 @@ int CBB_add_u32le(CBB *cbb, uint32_t value) {
   return CBB_add_u32(cbb, CRYPTO_bswap4(value));
 }
 
+int CBB_add_u48(CBB *cbb, uint64_t value) { return cbb_add_u(cbb, value, 6); }
+
 int CBB_add_u64(CBB *cbb, uint64_t value) { return cbb_add_u(cbb, value, 8); }
 
 int CBB_add_u64le(CBB *cbb, uint64_t value) {
@@ -476,7 +502,7 @@ void CBB_discard(CBB *cbb, size_t len) {
 }
 
 void CBB_discard_child(CBB *cbb) {
-  if (cbb->child == NULL) {
+  if (cbb->child == nullptr) {
     return;
   }
 
@@ -484,8 +510,8 @@ void CBB_discard_child(CBB *cbb) {
   assert(cbb->child->is_child);
   base->len = cbb->child->u.child.offset;
 
-  cbb->child->u.child.base = NULL;
-  cbb->child = NULL;
+  cbb->child->u.child.base = nullptr;
+  cbb->child = nullptr;
 }
 
 int CBB_add_asn1_element(CBB *cbb, CBS_ASN1_TAG tag, const uint8_t *data,
@@ -591,9 +617,9 @@ int CBB_add_asn1_bool(CBB *cbb, int value) {
   return 1;
 }
 
-// parse_dotted_decimal parses one decimal component from |cbs|, where |cbs| is
+// parse_dotted_decimal parses one decimal component from `cbs`, where `cbs` is
 // an OID literal, e.g., "1.2.840.113554.4.1.72585". It consumes both the
-// component and the dot, so |cbs| may be passed into the function again for the
+// component and the dot, so `cbs` may be passed into the function again for the
 // next value.
 static int parse_dotted_decimal(CBS *cbs, uint64_t *out) {
   if (!CBS_get_u64_decimal(cbs, out)) {
@@ -621,8 +647,8 @@ int CBB_add_asn1_oid_from_text(CBB *cbb, const char *text, size_t len) {
     return 0;
   }
 
-  // The first component is encoded as 40 * |a| + |b|. This assumes that |a| is
-  // 0, 1, or 2 and that, when it is 0 or 1, |b| is at most 39.
+  // The first component is encoded as 40 * `a` + `b`. This assumes that `a` is
+  // 0, 1, or 2 and that, when it is 0 or 1, `b` is at most 39.
   if (a > 2 || (a < 2 && b > 39) || b > UINT64_MAX - 80 ||
       !add_base128_integer(cbb, 40u * a + b)) {
     return 0;
@@ -638,23 +664,56 @@ int CBB_add_asn1_oid_from_text(CBB *cbb, const char *text, size_t len) {
   return 1;
 }
 
-static int compare_set_of_element(const void *a_ptr, const void *b_ptr) {
-  // See X.690, section 11.6 for the ordering. They are sorted in ascending
-  // order by their DER encoding.
-  const CBS *a = reinterpret_cast<const CBS *>(a_ptr),
-            *b = reinterpret_cast<const CBS *>(b_ptr);
-  size_t a_len = CBS_len(a), b_len = CBS_len(b);
-  size_t min_len = a_len < b_len ? a_len : b_len;
-  int ret = OPENSSL_memcmp(CBS_data(a), CBS_data(b), min_len);
-  if (ret != 0) {
-    return ret;
-  }
-  if (a_len == b_len) {
+int CBB_add_asn1_relative_oid_from_text(CBB *cbb, const char *text,
+                                        size_t len) {
+  if (!CBB_flush(cbb)) {
     return 0;
   }
-  // If one is a prefix of the other, the shorter one sorts first. (This is not
-  // actually reachable. No DER encoding is a prefix of another DER encoding.)
-  return a_len < b_len ? -1 : 1;
+
+  // Relative OIDs must have at least one component.
+  if (!len) {
+    return 0;
+  }
+
+  CBS cbs;
+  CBS_init(&cbs, reinterpret_cast<const uint8_t *>(text), len);
+
+  while (CBS_len(&cbs) > 0) {
+    uint64_t a;
+    if (!parse_dotted_decimal(&cbs, &a) || !add_base128_integer(cbb, a)) {
+      return 0;
+    }
+  }
+
+  return 1;
+}
+
+int CBB_add_asn1_relative_oid_from_der_to_text(CBB *cbb, const uint8_t *data,
+                                               size_t data_len) {
+  CBS der;
+  CBS_init(&der, data, data_len);
+  // Relative OIDs must have at least one component.
+  uint64_t v;
+  if (!CBS_get_asn1_oid_component(&der, &v) || !cbb_add_decimal_ascii(cbb, v)) {
+    return 0;
+  }
+
+  while (CBS_len(&der) != 0) {
+    if (!CBS_get_asn1_oid_component(&der, &v) || !CBB_add_u8(cbb, '.') ||
+        !cbb_add_decimal_ascii(cbb, v)) {
+      return 0;
+    }
+  }
+
+  return 1;
+}
+
+int CBB_add_asn1_oid_component(CBB *cbb, uint64_t value) {
+  if (!CBB_flush(cbb)) {
+    return 0;
+  }
+
+  return add_base128_integer(cbb, value);
 }
 
 int CBB_flush_asn1_set_of(CBB *cbb) {
@@ -662,11 +721,10 @@ int CBB_flush_asn1_set_of(CBB *cbb) {
     return 0;
   }
 
-  CBS cbs;
   size_t num_children = 0;
-  CBS_init(&cbs, CBB_data(cbb), CBB_len(cbb));
+  CBS cbs(CBBAsSpan(cbb));
   while (CBS_len(&cbs) != 0) {
-    if (!CBS_get_any_asn1_element(&cbs, NULL, NULL, NULL)) {
+    if (!CBS_get_any_asn1_element(&cbs, nullptr, nullptr, nullptr)) {
       OPENSSL_PUT_ERROR(CRYPTO, ERR_R_SHOULD_NOT_HAVE_BEEN_CALLED);
       return 0;
     }
@@ -678,38 +736,40 @@ int CBB_flush_asn1_set_of(CBB *cbb) {
   }
 
   // Parse out the children and sort. We alias them into a copy of so they
-  // remain valid as we rewrite |cbb|.
-  int ret = 0;
-  size_t buf_len = CBB_len(cbb);
-  uint8_t *buf =
-      reinterpret_cast<uint8_t *>(OPENSSL_memdup(CBB_data(cbb), buf_len));
-  CBS *children =
-      reinterpret_cast<CBS *>(OPENSSL_calloc(num_children, sizeof(CBS)));
-  uint8_t *out;
-  size_t offset = 0;
-  if (buf == NULL || children == NULL) {
-    goto err;
+  // remain valid as we rewrite `cbb`.
+  Array<uint8_t> copy;
+  Array<CBS> children;
+  if (!copy.CopyFrom(CBBAsSpan(cbb)) ||  //
+      !children.Init(num_children)) {
+    return 0;
   }
-  CBS_init(&cbs, buf, buf_len);
+  cbs = CBS(copy);
   for (size_t i = 0; i < num_children; i++) {
-    if (!CBS_get_any_asn1_element(&cbs, &children[i], NULL, NULL)) {
-      goto err;
+    if (!CBS_get_any_asn1_element(&cbs, &children[i], nullptr, nullptr)) {
+      OPENSSL_PUT_ERROR(CRYPTO, ERR_R_INTERNAL_ERROR);
+      return 0;
     }
   }
-  qsort(children, num_children, sizeof(CBS), compare_set_of_element);
+  std::sort(children.begin(), children.end(), bssl::cbs_asn1_set_of_less);
 
   // Write the contents back in the new order.
-  out = (uint8_t *)CBB_data(cbb);
+  uint8_t *out = const_cast<uint8_t *>(CBB_data(cbb));
+  size_t offset = 0;
   for (size_t i = 0; i < num_children; i++) {
     OPENSSL_memcpy(out + offset, CBS_data(&children[i]), CBS_len(&children[i]));
     offset += CBS_len(&children[i]);
   }
-  assert(offset == buf_len);
+  assert(offset == copy.size());
+  return 1;
+}
 
-  ret = 1;
-
-err:
-  OPENSSL_free(buf);
-  OPENSSL_free(children);
-  return ret;
+bool bssl::CBBFinishArray(CBB *cbb, Array<uint8_t> *out) {
+  uint8_t *ptr;
+  size_t len;
+  if (!CBB_finish(cbb, &ptr, &len)) {
+    OPENSSL_PUT_ERROR(CRYPTO, ERR_R_INTERNAL_ERROR);
+    return false;
+  }
+  out->Reset(ptr, len);
+  return true;
 }

@@ -25,28 +25,7 @@
 #include "internal.h"
 
 
-static STACK_OF(CONF_VALUE) *i2v_BASIC_CONSTRAINTS(
-    const X509V3_EXT_METHOD *method, void *ext, STACK_OF(CONF_VALUE) *extlist);
-static void *v2i_BASIC_CONSTRAINTS(const X509V3_EXT_METHOD *method,
-                                   const X509V3_CTX *ctx,
-                                   const STACK_OF(CONF_VALUE) *values);
-
-const X509V3_EXT_METHOD v3_bcons = {
-    NID_basic_constraints,
-    0,
-    ASN1_ITEM_ref(BASIC_CONSTRAINTS),
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    i2v_BASIC_CONSTRAINTS,
-    v2i_BASIC_CONSTRAINTS,
-    NULL,
-    NULL,
-    NULL,
-};
+using namespace bssl;
 
 ASN1_SEQUENCE(BASIC_CONSTRAINTS) = {
     ASN1_OPT(BASIC_CONSTRAINTS, ca, ASN1_FBOOLEAN),
@@ -55,8 +34,11 @@ ASN1_SEQUENCE(BASIC_CONSTRAINTS) = {
 
 IMPLEMENT_ASN1_FUNCTIONS_const(BASIC_CONSTRAINTS)
 
-static STACK_OF(CONF_VALUE) *i2v_BASIC_CONSTRAINTS(
-    const X509V3_EXT_METHOD *method, void *ext, STACK_OF(CONF_VALUE) *extlist) {
+namespace {
+
+STACK_OF(CONF_VALUE) *i2v_BASIC_CONSTRAINTS(const X509V3_EXT_METHOD *method,
+                                            void *ext,
+                                            STACK_OF(CONF_VALUE) *extlist) {
   const BASIC_CONSTRAINTS *bcons =
       reinterpret_cast<const BASIC_CONSTRAINTS *>(ext);
   X509V3_add_value_bool("CA", bcons->ca, &extlist);
@@ -64,12 +46,12 @@ static STACK_OF(CONF_VALUE) *i2v_BASIC_CONSTRAINTS(
   return extlist;
 }
 
-static void *v2i_BASIC_CONSTRAINTS(const X509V3_EXT_METHOD *method,
-                                   const X509V3_CTX *ctx,
-                                   const STACK_OF(CONF_VALUE) *values) {
-  BASIC_CONSTRAINTS *bcons = NULL;
+void *v2i_BASIC_CONSTRAINTS(const X509V3_EXT_METHOD *method,
+                            const X509V3_CTX *ctx,
+                            const STACK_OF(CONF_VALUE) *values) {
+  BASIC_CONSTRAINTS *bcons = nullptr;
   if (!(bcons = BASIC_CONSTRAINTS_new())) {
-    return NULL;
+    return nullptr;
   }
   for (size_t i = 0; i < sk_CONF_VALUE_num(values); i++) {
     const CONF_VALUE *val = sk_CONF_VALUE_value(values, i);
@@ -90,5 +72,24 @@ static void *v2i_BASIC_CONSTRAINTS(const X509V3_EXT_METHOD *method,
   return bcons;
 err:
   BASIC_CONSTRAINTS_free(bcons);
-  return NULL;
+  return nullptr;
 }
+
+}  // namespace
+
+const X509V3_EXT_METHOD bssl::v3_bcons = {
+    NID_basic_constraints,
+    0,
+    ASN1_ITEM_ref(BASIC_CONSTRAINTS),
+    nullptr,
+    nullptr,
+    nullptr,
+    nullptr,
+    nullptr,
+    nullptr,
+    i2v_BASIC_CONSTRAINTS,
+    v2i_BASIC_CONSTRAINTS,
+    nullptr,
+    nullptr,
+    nullptr,
+};

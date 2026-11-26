@@ -29,111 +29,113 @@
 #include "../bytestring/internal.h"
 #include "../evp/internal.h"
 #include "../internal.h"
+#include "../mem_internal.h"
 #include "internal.h"
 
-static CRYPTO_EX_DATA_CLASS g_ex_data_class = CRYPTO_EX_DATA_CLASS_INIT;
 
-static constexpr CBS_ASN1_TAG kVersionTag =
+using namespace bssl;
+
+namespace {
+
+ExDataClass g_ex_data_class;
+
+constexpr CBS_ASN1_TAG kVersionTag =
     CBS_ASN1_CONSTRUCTED | CBS_ASN1_CONTEXT_SPECIFIC | 0;
-static constexpr CBS_ASN1_TAG kIssuerUIDTag = CBS_ASN1_CONTEXT_SPECIFIC | 1;
-static constexpr CBS_ASN1_TAG kSubjectUIDTag = CBS_ASN1_CONTEXT_SPECIFIC | 2;
-static constexpr CBS_ASN1_TAG kExtensionsTag =
+constexpr CBS_ASN1_TAG kIssuerUIDTag = CBS_ASN1_CONTEXT_SPECIFIC | 1;
+constexpr CBS_ASN1_TAG kSubjectUIDTag = CBS_ASN1_CONTEXT_SPECIFIC | 2;
+constexpr CBS_ASN1_TAG kExtensionsTag =
     CBS_ASN1_CONSTRUCTED | CBS_ASN1_CONTEXT_SPECIFIC | 3;
 
-// x509_new_null returns a new |X509| object where the |issuer| and |subject|
-// fields are not yet filled in.
-static bssl::UniquePtr<X509> x509_new_null(void) {
-  bssl::UniquePtr<X509> ret(
-      reinterpret_cast<X509 *>(OPENSSL_zalloc(sizeof(X509))));
-  if (ret == nullptr) {
+UniquePtr<X509> x509_parse(CBS *cbs) {
+  CBS cert;
+  if (!CBS_get_asn1_element(cbs, &cert, CBS_ASN1_SEQUENCE)) {
+    OPENSSL_PUT_ERROR(ASN1, ASN1_R_DECODE_ERROR);
     return nullptr;
   }
 
-  ret->references = 1;
-  ret->ex_pathlen = -1;
-  ret->version = X509_VERSION_1;
-  asn1_string_init(&ret->serialNumber, V_ASN1_INTEGER);
-  x509_algor_init(&ret->tbs_sig_alg);
-  asn1_string_init(&ret->notBefore, -1);
-  asn1_string_init(&ret->notAfter, -1);
-  x509_pubkey_init(&ret->key);
-  x509_algor_init(&ret->sig_alg);
-  asn1_string_init(&ret->signature, V_ASN1_BIT_STRING);
-  CRYPTO_new_ex_data(&ret->ex_data);
-  CRYPTO_MUTEX_init(&ret->lock);
-  return ret;
+  UniquePtr<CRYPTO_BUFFER> buf(CRYPTO_BUFFER_new_from_CBS(&cert, nullptr));
+  if (buf == nullptr) {
+    return nullptr;
+  }
+  return UniquePtr<X509>(X509_parse_from_buffer(buf.get()));
 }
 
-X509 *X509_new(void) {
-  bssl::UniquePtr<X509> ret = x509_new_null();
-  if (ret == nullptr) {
-    return nullptr;
+int x509_marshal(CBB *cbb, const X509 *x509) {
+  CBB cert;
+  auto *impl = FromOpaque(x509);
+  return CBB_add_asn1(cbb, &cert, CBS_ASN1_SEQUENCE) &&
+         x509_marshal_tbs_cert(&cert, x509) &&
+         x509_marshal_algorithm(&cert, impl->sig_alg.get()) &&
+         asn1_marshal_bit_string(&cert, impl->signature.get(), /*tag=*/0) &&
+         CBB_flush(cbb);
+}
+
+// Serialize trusted certificate to *pp or just return the required buffer
+// length if pp == NULL.  We ultimately want to avoid modifying *pp in the
+// error path, but that depends on similar hygiene in lower-level functions.
+// Here we avoid compounding the problem.
+int i2d_x509_aux_internal(const X509 *a, unsigned char **pp) {
+  int length, tmplen;
+  unsigned char *start = pp != nullptr ? *pp : nullptr;
+
+  assert(pp == nullptr || *pp != nullptr);
+
+  // This might perturb *pp on error, but fixing that belongs in i2d_X509()
+  // not here.  It should be that if a == NULL length is zero, but we check
+  // both just in case.
+  length = i2d_X509(a, pp);
+  if (length <= 0 || a == nullptr) {
+    return length;
   }
-  // TODO(crbug.com/42290417): When the |X509_NAME| parser is CBS-based and
-  // writes into a pre-existing |X509_NAME|, we will no longer need the
-  // |X509_new| and |x509_new_null| split.
-  ret->issuer = X509_NAME_new();
-  ret->subject = X509_NAME_new();
-  if (ret->issuer == nullptr || ret->subject == nullptr) {
-    return nullptr;
+
+  auto *impl = FromOpaque(a);
+  if (impl->aux != nullptr) {
+    tmplen = i2d_X509_CERT_AUX(impl->aux, pp);
+    if (tmplen < 0) {
+      if (start != nullptr) {
+        *pp = start;
+      }
+      return tmplen;
+    }
+    length += tmplen;
   }
-  return ret.release();
+
+  return length;
+}
+
+}  // namespace
+
+X509Impl::X509Impl() : RefCounted(CheckSubClass()) {
+  CRYPTO_new_ex_data(&ex_data);
+}
+
+X509 *X509_new() { return New<X509Impl>(); }
+
+X509Impl::~X509Impl() {
+  CRYPTO_free_ex_data(&g_ex_data_class, &ex_data);
+
+  sk_X509_EXTENSION_pop_free(extensions, X509_EXTENSION_free);
+  X509_CERT_AUX_free(aux);
 }
 
 void X509_free(X509 *x509) {
-  if (x509 == NULL || !CRYPTO_refcount_dec_and_test_zero(&x509->references)) {
+  if (x509 == nullptr) {
     return;
   }
-
-  CRYPTO_free_ex_data(&g_ex_data_class, &x509->ex_data);
-
-  asn1_string_cleanup(&x509->serialNumber);
-  x509_algor_cleanup(&x509->tbs_sig_alg);
-  X509_NAME_free(x509->issuer);
-  asn1_string_cleanup(&x509->notBefore);
-  asn1_string_cleanup(&x509->notAfter);
-  X509_NAME_free(x509->subject);
-  x509_pubkey_cleanup(&x509->key);
-  ASN1_BIT_STRING_free(x509->issuerUID);
-  ASN1_BIT_STRING_free(x509->subjectUID);
-  sk_X509_EXTENSION_pop_free(x509->extensions, X509_EXTENSION_free);
-  x509_algor_cleanup(&x509->sig_alg);
-  asn1_string_cleanup(&x509->signature);
-  CRYPTO_BUFFER_free(x509->buf);
-  ASN1_OCTET_STRING_free(x509->skid);
-  AUTHORITY_KEYID_free(x509->akid);
-  CRL_DIST_POINTS_free(x509->crldp);
-  GENERAL_NAMES_free(x509->altname);
-  NAME_CONSTRAINTS_free(x509->nc);
-  X509_CERT_AUX_free(x509->aux);
-  CRYPTO_MUTEX_cleanup(&x509->lock);
-
-  OPENSSL_free(x509);
+  auto *impl = FromOpaque(x509);
+  impl->DecRefInternal();
 }
 
-static int parse_name(CBS *cbs, X509_NAME **out) {
-  // TODO(crbug.com/42290417): Make the |X509_NAME| parser CBS-based and avoid
-  // this awkward conversion.
-  const uint8_t *p = CBS_data(cbs);
-  X509_NAME_free(*out);
-  *out = d2i_X509_NAME(nullptr, &p, CBS_len(cbs));
-  if (*out == nullptr) {
-    return 0;
-  }
-  BSSL_CHECK(CBS_skip(cbs, p - CBS_data(cbs)));
-  return 1;
-}
-
-X509 *X509_parse_with_algorithms(CRYPTO_BUFFER *buf,
+X509 *X509_parse_with_algorithms(const CRYPTO_BUFFER *buf,
                                  const EVP_PKEY_ALG *const *algs,
                                  size_t num_algs) {
-  bssl::UniquePtr<X509> ret(x509_new_null());
+  UniquePtr<X509Impl> ret(FromOpaque(X509_new()));
   if (ret == nullptr) {
     return nullptr;
   }
 
   // Save the buffer to cache the original encoding.
-  ret->buf = bssl::UpRef(buf).release();
+  ret->buf = UpRef(buf);
 
   // Parse the Certificate.
   CBS cbs, cert, tbs;
@@ -144,13 +146,13 @@ X509 *X509_parse_with_algorithms(CRYPTO_BUFFER *buf,
       // module often omit overflow checks.
       CBS_len(&cert) > INT_MAX / 2 ||
       !CBS_get_asn1(&cert, &tbs, CBS_ASN1_SEQUENCE) ||
-      !x509_parse_algorithm(&cert, &ret->sig_alg) ||
+      !x509_parse_algorithm(&cert, ret->sig_alg.get()) ||
       // For just the signature field, we accept non-minimal BER lengths, though
       // not indefinite-length encoding. See b/18228011.
       //
       // TODO(crbug.com/boringssl/354): Switch the affected callers to convert
       // the certificate before parsing and then remove this workaround.
-      !asn1_parse_bit_string_with_bad_length(&cert, &ret->signature) ||
+      !asn1_parse_bit_string_with_bad_length(&cert, ret->signature.get()) ||
       CBS_len(&cert) != 0) {
     OPENSSL_PUT_ERROR(ASN1, ASN1_R_DECODE_ERROR);
     return nullptr;
@@ -167,7 +169,7 @@ X509 *X509_parse_with_algorithms(CRYPTO_BUFFER *buf,
       return nullptr;
     }
     // The version must be one of v1(0), v2(1), or v3(2).
-    // TODO(https://crbug.com/42290225): Also reject |X509_VERSION_1|. v1 is
+    // TODO(https://crbug.com/42290225): Also reject `X509_VERSION_1`. v1 is
     // DEFAULT, so DER requires it be omitted.
     if (version != X509_VERSION_1 && version != X509_VERSION_2 &&
         version != X509_VERSION_3) {
@@ -179,34 +181,34 @@ X509 *X509_parse_with_algorithms(CRYPTO_BUFFER *buf,
     ret->version = X509_VERSION_1;
   }
   CBS validity;
-  if (!asn1_parse_integer(&tbs, &ret->serialNumber, /*tag=*/0) ||
-      !x509_parse_algorithm(&tbs, &ret->tbs_sig_alg) ||
-      !parse_name(&tbs, &ret->issuer) ||
+  if (!asn1_parse_integer(&tbs, ret->serialNumber.get(), /*tag=*/0) ||
+      !x509_parse_algorithm(&tbs, ret->tbs_sig_alg.get()) ||
+      !x509_parse_name(&tbs, &ret->issuer) ||
       !CBS_get_asn1(&tbs, &validity, CBS_ASN1_SEQUENCE) ||
-      !asn1_parse_time(&validity, &ret->notBefore,
+      !asn1_parse_time(&validity, ret->notBefore.get(),
                        /*allow_utc_timezone_offset=*/1) ||
-      !asn1_parse_time(&validity, &ret->notAfter,
+      !asn1_parse_time(&validity, ret->notAfter.get(),
                        /*allow_utc_timezone_offset=*/1) ||
       CBS_len(&validity) != 0 ||  //
-      !parse_name(&tbs, &ret->subject) ||
-      !x509_parse_public_key(&tbs, &ret->key, bssl::Span(algs, num_algs))) {
+      !x509_parse_name(&tbs, &ret->subject) ||
+      !x509_parse_public_key(&tbs, &ret->key, Span(algs, num_algs))) {
     OPENSSL_PUT_ERROR(ASN1, ASN1_R_DECODE_ERROR);
     return nullptr;
   }
   // Per RFC 5280, section 4.1.2.8, these fields require v2 or v3:
   if (ret->version >= X509_VERSION_2 &&
       CBS_peek_asn1_tag(&tbs, kIssuerUIDTag)) {
-    ret->issuerUID = ASN1_BIT_STRING_new();
+    ret->issuerUID.reset(ASN1_BIT_STRING_new());
     if (ret->issuerUID == nullptr ||
-        !asn1_parse_bit_string(&tbs, ret->issuerUID, kIssuerUIDTag)) {
+        !asn1_parse_bit_string(&tbs, ret->issuerUID.get(), kIssuerUIDTag)) {
       return nullptr;
     }
   }
   if (ret->version >= X509_VERSION_2 &&
       CBS_peek_asn1_tag(&tbs, kSubjectUIDTag)) {
-    ret->subjectUID = ASN1_BIT_STRING_new();
+    ret->subjectUID.reset(ASN1_BIT_STRING_new());
     if (ret->subjectUID == nullptr ||
-        !asn1_parse_bit_string(&tbs, ret->subjectUID, kSubjectUIDTag)) {
+        !asn1_parse_bit_string(&tbs, ret->subjectUID.get(), kSubjectUIDTag)) {
       return nullptr;
     }
   }
@@ -218,9 +220,10 @@ X509 *X509_parse_with_algorithms(CRYPTO_BUFFER *buf,
       OPENSSL_PUT_ERROR(ASN1, ASN1_R_DECODE_ERROR);
       return nullptr;
     }
-    // TODO(crbug.com/42290219): Empty extension lists should be rejected. An
-    // empty extensions list is encoded by omitting the field altogether. libpki
-    // already rejects this.
+    // TODO(crbug.com/442221114, crbug.com/42290219): Empty extension lists
+    // should be rejected. Extensions is a SEQUENCE SIZE (1..MAX), so it cannot
+    // be empty. An empty extensions list is encoded by omitting the OPTIONAL
+    // field. libpki already rejects this.
     const uint8_t *p = CBS_data(&wrapper);
     ret->extensions = d2i_X509_EXTENSIONS(nullptr, &p, CBS_len(&wrapper));
     if (ret->extensions == nullptr ||
@@ -237,32 +240,19 @@ X509 *X509_parse_with_algorithms(CRYPTO_BUFFER *buf,
   return ret.release();
 }
 
-X509 *X509_parse_from_buffer(CRYPTO_BUFFER *buf) {
-  auto algs = bssl::GetDefaultEVPAlgorithms();
+X509 *X509_parse_from_buffer(const CRYPTO_BUFFER *buf) {
+  auto algs = GetDefaultEVPAlgorithms();
   return X509_parse_with_algorithms(buf, algs.data(), algs.size());
 }
 
-static bssl::UniquePtr<X509> x509_parse(CBS *cbs) {
-  CBS cert;
-  if (!CBS_get_asn1_element(cbs, &cert, CBS_ASN1_SEQUENCE)) {
-    OPENSSL_PUT_ERROR(ASN1, ASN1_R_DECODE_ERROR);
-    return nullptr;
-  }
-
-  bssl::UniquePtr<CRYPTO_BUFFER> buf(CRYPTO_BUFFER_new_from_CBS(&cert, nullptr));
-  if (buf == nullptr) {
-    return nullptr;
-  }
-  return bssl::UniquePtr<X509>(X509_parse_from_buffer(buf.get()));
-}
-
-int x509_marshal_tbs_cert(CBB *cbb, X509 *x509) {
-  if (x509->buf != nullptr) {
-    // Replay the saved TBSCertificate from the |CRYPTO_BUFFER|, to verify
-    // exactly what we parsed. The |CRYPTO_BUFFER| contains the full
+int bssl::x509_marshal_tbs_cert(CBB *cbb, const X509 *x509) {
+  auto *impl = FromOpaque(x509);
+  if (impl->buf != nullptr) {
+    // Replay the saved TBSCertificate from the `CRYPTO_BUFFER`, to verify
+    // exactly what we parsed. The `CRYPTO_BUFFER` contains the full
     // Certificate, so we need to find the TBSCertificate portion.
     CBS cbs, cert, tbs;
-    CRYPTO_BUFFER_init_CBS(x509->buf, &cbs);
+    CRYPTO_BUFFER_init_CBS(impl->buf.get(), &cbs);
     if (!CBS_get_asn1(&cbs, &cert, CBS_ASN1_SEQUENCE) ||
         !CBS_get_asn1_element(&cert, &tbs, CBS_ASN1_SEQUENCE)) {
       // This should be impossible.
@@ -277,114 +267,108 @@ int x509_marshal_tbs_cert(CBB *cbb, X509 *x509) {
   if (!CBB_add_asn1(cbb, &tbs, CBS_ASN1_SEQUENCE)) {
     return 0;
   }
-  if (x509->version != X509_VERSION_1) {
+  if (impl->version != X509_VERSION_1) {
     if (!CBB_add_asn1(&tbs, &version, kVersionTag) ||
-        !CBB_add_asn1_uint64(&version, x509->version)) {
+        !CBB_add_asn1_uint64(&version, impl->version)) {
       return 0;
     }
   }
-  if (!asn1_marshal_integer(&tbs, &x509->serialNumber, /*tag=*/0) ||
-      !x509_marshal_algorithm(&tbs, &x509->tbs_sig_alg) ||
-      !x509_marshal_name(&tbs, x509->issuer) ||
+  if (!asn1_marshal_integer(&tbs, impl->serialNumber.get(), /*tag=*/0) ||
+      !x509_marshal_algorithm(&tbs, impl->tbs_sig_alg.get()) ||
+      !x509_marshal_name(&tbs, &impl->issuer) ||
       !CBB_add_asn1(&tbs, &validity, CBS_ASN1_SEQUENCE) ||
-      !asn1_marshal_time(&validity, &x509->notBefore) ||
-      !asn1_marshal_time(&validity, &x509->notAfter) ||
-      !x509_marshal_name(&tbs, x509->subject) ||
-      !x509_marshal_public_key(&tbs, &x509->key) ||
-      (x509->issuerUID != nullptr &&
-       !asn1_marshal_bit_string(&tbs, x509->issuerUID, kIssuerUIDTag)) ||
-      (x509->subjectUID != nullptr &&
-       !asn1_marshal_bit_string(&tbs, x509->subjectUID, kSubjectUIDTag))) {
+      !asn1_marshal_time(&validity, impl->notBefore.get()) ||
+      !asn1_marshal_time(&validity, impl->notAfter.get()) ||
+      !x509_marshal_name(&tbs, &impl->subject) ||
+      !x509_marshal_public_key(&tbs, &impl->key) ||
+      (impl->issuerUID != nullptr &&
+       !asn1_marshal_bit_string(&tbs, impl->issuerUID.get(), kIssuerUIDTag)) ||
+      (impl->subjectUID != nullptr &&
+       !asn1_marshal_bit_string(&tbs, impl->subjectUID.get(),
+                                kSubjectUIDTag))) {
     return 0;
   }
-  if (x509->extensions != nullptr) {
-    int len = i2d_X509_EXTENSIONS(x509->extensions, nullptr);
+  if (impl->extensions != nullptr) {
+    int len = i2d_X509_EXTENSIONS(impl->extensions, nullptr);
     uint8_t *out;
     if (len <= 0 ||  //
         !CBB_add_asn1(&tbs, &extensions, kExtensionsTag) ||
         !CBB_add_space(&extensions, &out, len) ||
-        i2d_X509_EXTENSIONS(x509->extensions, &out) != len) {
+        i2d_X509_EXTENSIONS(impl->extensions, &out) != len) {
       return 0;
     }
   }
   return CBB_flush(cbb);
 }
 
-static int x509_marshal(CBB *cbb, X509 *x509) {
-  CBB cert;
-  return CBB_add_asn1(cbb, &cert, CBS_ASN1_SEQUENCE) &&
-         x509_marshal_tbs_cert(&cert, x509) &&
-         x509_marshal_algorithm(&cert, &x509->sig_alg) &&
-         asn1_marshal_bit_string(&cert, &x509->signature, /*tag=*/0) &&
-         CBB_flush(cbb);
+int bssl::x509_get_or_marshal_tbs_cert(CBS *out, Array<uint8_t> *scratch,
+                                       const X509 *x509) {
+  auto *impl = FromOpaque(x509);
+  if (impl->buf != nullptr) {
+    // If there is a cached TBSCertificate encoding, just use it and avoid
+    // making a copy.
+    CBS cbs, cert;
+    CRYPTO_BUFFER_init_CBS(impl->buf.get(), &cbs);
+    if (!CBS_get_asn1(&cbs, &cert, CBS_ASN1_SEQUENCE) ||
+        !CBS_get_asn1_element(&cert, out, CBS_ASN1_SEQUENCE)) {
+      // This should be impossible.
+      OPENSSL_PUT_ERROR(X509, ERR_R_INTERNAL_ERROR);
+      return 0;
+    }
+  } else {
+    ScopedCBB cbb;
+    if (!CBB_init(cbb.get(), 128) || !x509_marshal_tbs_cert(cbb.get(), x509) ||
+        !CBBFinishArray(cbb.get(), scratch)) {
+      OPENSSL_PUT_ERROR(X509, ERR_R_INTERNAL_ERROR);
+      return 0;
+    }
+    CBS_init(out, scratch->data(), scratch->size());
+  }
+  return 1;
 }
 
 X509 *d2i_X509(X509 **out, const uint8_t **inp, long len) {
-  return bssl::D2IFromCBS(out, inp, len, x509_parse);
+  return D2IFromCBS(out, inp, len, x509_parse);
 }
 
-int i2d_X509(X509 *x509, uint8_t **outp) {
-  if (x509 == NULL) {
+int i2d_X509(const X509 *x509, uint8_t **outp) {
+  if (x509 == nullptr) {
     OPENSSL_PUT_ERROR(ASN1, ASN1_R_MISSING_VALUE);
     return -1;
   }
 
-  return bssl::I2DFromCBB(
+  return I2DFromCBB(
       /*initial_capacity=*/256, outp,
       [&](CBB *cbb) -> bool { return x509_marshal(cbb, x509); });
 }
 
-static int x509_new_cb(ASN1_VALUE **pval, const ASN1_ITEM *it) {
-  *pval = (ASN1_VALUE *)X509_new();
-  return *pval != NULL;
-}
+IMPLEMENT_EXTERN_ASN1_PARSE_NEW(X509, X509_new, X509_free, CBS_ASN1_SEQUENCE,
+                                x509_parse, x509_marshal)
 
-static void x509_free_cb(ASN1_VALUE **pval, const ASN1_ITEM *it) {
-  X509_free((X509 *)*pval);
-  *pval = NULL;
-}
-
-static int x509_parse_cb(ASN1_VALUE **pval, CBS *cbs, const ASN1_ITEM *it,
-                         int opt) {
-  if (opt && !CBS_peek_asn1_tag(cbs, CBS_ASN1_SEQUENCE)) {
-    return 1;
-  }
-
-  bssl::UniquePtr<X509> ret = x509_parse(cbs);
-  if (ret == nullptr) {
-    return 0;
-  }
-
-  X509_free((X509 *)*pval);
-  *pval = (ASN1_VALUE *)ret.release();
-  return 1;
-}
-
-static int x509_i2d_cb(ASN1_VALUE **pval, unsigned char **out,
-                       const ASN1_ITEM *it) {
-  return i2d_X509((X509 *)*pval, out);
-}
-
-static const ASN1_EXTERN_FUNCS x509_extern_funcs = {x509_new_cb, x509_free_cb,
-                                                    x509_parse_cb, x509_i2d_cb};
-IMPLEMENT_EXTERN_ASN1(X509, x509_extern_funcs)
-
-X509 *X509_dup(X509 *x509) {
-  uint8_t *der = NULL;
+X509 *X509_dup(const X509 *x509) {
+  uint8_t *der = nullptr;
   int len = i2d_X509(x509, &der);
   if (len < 0) {
-    return NULL;
+    return nullptr;
   }
 
   const uint8_t *inp = der;
-  X509 *ret = d2i_X509(NULL, &inp, len);
+  X509 *ret = d2i_X509(nullptr, &inp, len);
   OPENSSL_free(der);
   return ret;
 }
 
 int X509_up_ref(X509 *x) {
-  CRYPTO_refcount_inc(&x->references);
+  auto *impl = FromOpaque(x);
+  impl->UpRefInternal();
   return 1;
+}
+
+X509 *X509_dup_ref(const X509 *x) {
+  if (x == nullptr) {
+    return nullptr;
+  }
+  return FromOpaque(x)->DupRefInternal();
 }
 
 int X509_get_ex_new_index(long argl, void *argp, CRYPTO_EX_unused *unused,
@@ -394,11 +378,13 @@ int X509_get_ex_new_index(long argl, void *argp, CRYPTO_EX_unused *unused,
 }
 
 int X509_set_ex_data(X509 *r, int idx, void *arg) {
-  return (CRYPTO_set_ex_data(&r->ex_data, idx, arg));
+  auto *impl = FromOpaque(r);
+  return (CRYPTO_set_ex_data(&impl->ex_data, idx, arg));
 }
 
 void *X509_get_ex_data(X509 *r, int idx) {
-  return (CRYPTO_get_ex_data(&r->ex_data, idx));
+  auto *impl = FromOpaque(r);
+  return (CRYPTO_get_ex_data(&impl->ex_data, idx));
 }
 
 // X509_AUX ASN1 routines. X509_AUX is the name given to a certificate with
@@ -411,18 +397,19 @@ X509 *d2i_X509_AUX(X509 **a, const unsigned char **pp, long length) {
   X509 *ret;
   int freeret = 0;
 
-  if (!a || *a == NULL) {
+  if (!a || *a == nullptr) {
     freeret = 1;
   }
   ret = d2i_X509(a, &q, length);
   // If certificate unreadable then forget it
   if (!ret) {
-    return NULL;
+    return nullptr;
   }
+  auto *impl = FromOpaque(ret);
   // update length
   length -= q - *pp;
   // Parse auxiliary information if there is any.
-  if (length > 0 && !d2i_X509_CERT_AUX(&ret->aux, &q, length)) {
+  if (length > 0 && !d2i_X509_CERT_AUX(&impl->aux, &q, length)) {
     goto err;
   }
   *pp = q;
@@ -431,42 +418,10 @@ err:
   if (freeret) {
     X509_free(ret);
     if (a) {
-      *a = NULL;
+      *a = nullptr;
     }
   }
-  return NULL;
-}
-
-// Serialize trusted certificate to *pp or just return the required buffer
-// length if pp == NULL.  We ultimately want to avoid modifying *pp in the
-// error path, but that depends on similar hygiene in lower-level functions.
-// Here we avoid compounding the problem.
-static int i2d_x509_aux_internal(X509 *a, unsigned char **pp) {
-  int length, tmplen;
-  unsigned char *start = pp != NULL ? *pp : NULL;
-
-  assert(pp == NULL || *pp != NULL);
-
-  // This might perturb *pp on error, but fixing that belongs in i2d_X509()
-  // not here.  It should be that if a == NULL length is zero, but we check
-  // both just in case.
-  length = i2d_X509(a, pp);
-  if (length <= 0 || a == NULL) {
-    return length;
-  }
-
-  if (a->aux != NULL) {
-    tmplen = i2d_X509_CERT_AUX(a->aux, pp);
-    if (tmplen < 0) {
-      if (start != NULL) {
-        *pp = start;
-      }
-      return tmplen;
-    }
-    length += tmplen;
-  }
-
-  return length;
+  return nullptr;
 }
 
 // Serialize trusted certificate to *pp, or just return the required buffer
@@ -476,23 +431,23 @@ static int i2d_x509_aux_internal(X509 *a, unsigned char **pp) {
 // we're writing two ASN.1 objects back to back, we can't have i2d_X509() do
 // the allocation, nor can we allow i2d_X509_CERT_AUX() to increment the
 // allocated buffer.
-int i2d_X509_AUX(X509 *a, unsigned char **pp) {
+int i2d_X509_AUX(const X509 *a, unsigned char **pp) {
   int length;
   unsigned char *tmp;
 
   // Buffer provided by caller
-  if (pp == NULL || *pp != NULL) {
+  if (pp == nullptr || *pp != nullptr) {
     return i2d_x509_aux_internal(a, pp);
   }
 
   // Obtain the combined length
-  if ((length = i2d_x509_aux_internal(a, NULL)) <= 0) {
+  if ((length = i2d_x509_aux_internal(a, nullptr)) <= 0) {
     return length;
   }
 
   // Allocate requisite combined storage
   *pp = tmp = reinterpret_cast<uint8_t *>(OPENSSL_malloc(length));
-  if (tmp == NULL) {
+  if (tmp == nullptr) {
     return -1;  // Push error onto error stack?
   }
 
@@ -500,47 +455,45 @@ int i2d_X509_AUX(X509 *a, unsigned char **pp) {
   length = i2d_x509_aux_internal(a, &tmp);
   if (length <= 0) {
     OPENSSL_free(*pp);
-    *pp = NULL;
+    *pp = nullptr;
   }
   return length;
 }
 
-int i2d_re_X509_tbs(X509 *x509, unsigned char **outp) {
-  CRYPTO_BUFFER_free(x509->buf);
-  x509->buf = nullptr;
+int i2d_re_X509_tbs(X509 *x509, uint8_t **outp) {
+  auto *impl = FromOpaque(x509);
+  impl->buf = nullptr;
   return i2d_X509_tbs(x509, outp);
 }
 
-int i2d_X509_tbs(X509 *x509, unsigned char **outp) {
-  return bssl::I2DFromCBB(/*initial_capacity=*/128, outp, [&](CBB *cbb) -> bool {
+int i2d_X509_tbs(const X509 *x509, uint8_t **outp) {
+  return I2DFromCBB(/*initial_capacity=*/128, outp, [&](CBB *cbb) -> bool {
     return x509_marshal_tbs_cert(cbb, x509);
   });
 }
 
 int X509_set1_signature_algo(X509 *x509, const X509_ALGOR *algo) {
-  return X509_ALGOR_copy(&x509->sig_alg, algo) &&
-         X509_ALGOR_copy(&x509->tbs_sig_alg, algo);
+  auto *impl = FromOpaque(x509);
+  return X509_ALGOR_copy(impl->sig_alg.get(), algo) &&
+         X509_ALGOR_copy(impl->tbs_sig_alg.get(), algo);
 }
 
 int X509_set1_signature_value(X509 *x509, const uint8_t *sig, size_t sig_len) {
-  if (!ASN1_STRING_set(&x509->signature, sig, sig_len)) {
-    return 0;
-  }
-  x509->signature.flags &= ~(ASN1_STRING_FLAG_BITS_LEFT | 0x07);
-  x509->signature.flags |= ASN1_STRING_FLAG_BITS_LEFT;
-  return 1;
+  return ASN1_STRING_set(FromOpaque(x509)->signature.get(), sig, sig_len);
 }
 
 void X509_get0_signature(const ASN1_BIT_STRING **psig, const X509_ALGOR **palg,
                          const X509 *x) {
+  const auto *impl = FromOpaque(x);
   if (psig) {
-    *psig = &x->signature;
+    *psig = impl->signature.get();
   }
   if (palg) {
-    *palg = &x->sig_alg;
+    *palg = impl->sig_alg.get();
   }
 }
 
 int X509_get_signature_nid(const X509 *x) {
-  return OBJ_obj2nid(x->sig_alg.algorithm);
+  const auto *impl = FromOpaque(x);
+  return OBJ_obj2nid(impl->sig_alg->algorithm);
 }

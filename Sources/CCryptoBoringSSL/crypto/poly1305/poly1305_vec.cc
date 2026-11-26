@@ -20,8 +20,6 @@
 
 #include <CCryptoBoringSSL_poly1305.h>
 
-#include <assert.h>
-
 #include "../internal.h"
 
 
@@ -29,49 +27,77 @@
 
 #include <emmintrin.h>
 
+#include <algorithm>
+
+
+using namespace bssl;
+
+namespace {
+
 typedef __m128i xmmi;
 
 alignas(16) static const uint32_t poly1305_x64_sse2_message_mask[4] = {
     (1 << 26) - 1, 0, (1 << 26) - 1, 0};
 alignas(16) static const uint32_t poly1305_x64_sse2_5[4] = {5, 0, 5, 0};
 alignas(16) static const uint32_t poly1305_x64_sse2_1shl128[4] = {(1 << 24), 0,
-                                                                  (1 << 24), 0};
+                                                                   (1 << 24), 0};
 
-static inline uint128_t add128(uint128_t a, uint128_t b) { return a + b; }
+uint128_t add128(uint128_t a, uint128_t b) { return a + b; }
 
-static inline uint128_t add128_64(uint128_t a, uint64_t b) { return a + b; }
+uint128_t add128_64(uint128_t a, uint64_t b) { return a + b; }
 
-static inline uint128_t mul64x64_128(uint64_t a, uint64_t b) {
-  return (uint128_t)a * b;
-}
+uint128_t mul64x64_128(uint64_t a, uint64_t b) { return (uint128_t)a * b; }
 
-static inline uint64_t lo128(uint128_t a) { return (uint64_t)a; }
+uint64_t lo128(uint128_t a) { return (uint64_t)a; }
 
-static inline uint64_t shr128(uint128_t v, const int shift) {
-  return (uint64_t)(v >> shift);
-}
+uint64_t shr128(uint128_t v, const int shift) { return (uint64_t)(v >> shift); }
 
-static inline uint64_t shr128_pair(uint64_t hi, uint64_t lo, const int shift) {
+uint64_t shr128_pair(uint64_t hi, uint64_t lo, const int shift) {
   return (uint64_t)((((uint128_t)hi << 64) | lo) >> shift);
 }
 
-typedef struct poly1305_power_t {
+// A poly1305_power stores some r^i in a form suitable for vector operations.
+//
+// `R20` through `R24` store r^i with unsaturated radix 2^26 limbs. Each limb is
+// less than 2^26. There are two copies of the value, in each of the two 64-bit
+// lanes, but only the bottom half of each lane is used. (`_mm_mul_epu32`
+// ignores the upper half, so that space is borrowed for other storage below.)
+//
+// `S21` through `S24` cache `5 * R21` through `5 * R24` with no carrying.
+struct poly1305_power {
   union {
     xmmi v;
     uint64_t u[2];
     uint32_t d[4];
   } R20, R21, R22, R23, R24, S21, S22, S23, S24;
-} poly1305_power;
+};
 
 typedef struct poly1305_state_internal_t {
-  poly1305_power P[2]; /* 288 bytes, top 32 bit halves unused = 144
-                          bytes of free storage */
+  // `P`, if `started` is one, stores, in order, r⁴ and r². If `started` is
+  // zero, it is not yet initialized, except for unused space described below.
+  poly1305_power P[2];  // 288 bytes
+  // Before `poly1305_combine`, `H` stores the running total in two halves. Lane
+  // 0 is even blocks and lane 1 is odd blocks. Each half uses unsaturated radix
+  // 2^26 limbs. They are not fully reduced, but each limb is less than 2^27.
+  //
+  // After `poly1305_combine`, `HH[0]` to `HH[2]` store the running total with
+  // unsaturated radix-2^44 limbs. Limbs are tight (44, 44, and 42 bits).
   union {
     xmmi H[5];  //  80 bytes
     uint64_t HH[10];
   };
-  // uint64_t r0,r1,r2;       [24 bytes]
-  // uint64_t pad0,pad1;      [16 bytes]
+  // Conceptually, r and s are stored in the following fields. However, they are
+  // instead stored in the unused bytes of `P` above.
+  //
+  //   uint64_t r0, r1, r2;       [24 bytes]
+  //   uint64_t pad0, pad1;       [16 bytes]
+  //
+  // `r0`'s lower and upper halves are stashed into `P[1].R20.d[1]` and
+  // `P[1].R20.d[3]`. `r1` is stashed into `R21` and so on in order.
+  //
+  // `r0`, `r1`, and `r2` store r with unsaturated radix-2^44 limbs. Limbs are
+  // tight (44, 44, and 42 bits). `pad0` and `pad1` store s with saturated
+  // 64-bit limbs.
   uint64_t started;        //   8 bytes
   uint64_t leftover;       //   8 bytes
   uint8_t buffer[64];      //  64 bytes
@@ -83,14 +109,11 @@ static_assert(sizeof(struct poly1305_state_internal_t) + 63 <=
               "poly1305_state isn't large enough to hold aligned "
               "poly1305_state_internal_t");
 
-static inline poly1305_state_internal *poly1305_aligned_state(
-    poly1305_state *state) {
-  return (poly1305_state_internal *)(((uint64_t)state + 63) & ~63);
+poly1305_state_internal *poly1305_aligned_state(poly1305_state *state) {
+  return reinterpret_cast<poly1305_state_internal *>(align_pointer(state, 64));
 }
 
-static inline size_t poly1305_min(size_t a, size_t b) {
-  return (a < b) ? a : b;
-}
+}  // namespace
 
 void CRYPTO_poly1305_init(poly1305_state *state, const uint8_t key[32]) {
   poly1305_state_internal *st = poly1305_aligned_state(state);
@@ -134,8 +157,9 @@ void CRYPTO_poly1305_init(poly1305_state *state, const uint8_t key[32]) {
   st->leftover = 0;
 }
 
-static void poly1305_first_block(poly1305_state_internal *st,
-                                 const uint8_t *m) {
+namespace {
+
+void poly1305_first_block(poly1305_state_internal *st, const uint8_t *m) {
   const xmmi MMASK =
       _mm_load_si128((const xmmi *)poly1305_x64_sse2_message_mask);
   const xmmi FIVE = _mm_load_si128((const xmmi *)poly1305_x64_sse2_5);
@@ -158,17 +182,20 @@ static void poly1305_first_block(poly1305_state_internal *st,
   pad0 = ((uint64_t)p->R23.d[3] << 32) | (uint64_t)p->R23.d[1];
   pad1 = ((uint64_t)p->R24.d[3] << 32) | (uint64_t)p->R24.d[1];
 
-  // compute powers r^2,r^4
+  // compute powers r², r⁴
   r20 = r0;
   r21 = r1;
   r22 = r2;
   for (i = 0; i < 2; i++) {
     s22 = r22 * (5 << 2);
 
+    // Square the previous value.
     d[0] = add128(mul64x64_128(r20, r20), mul64x64_128(r21 * 2, s22));
     d[1] = add128(mul64x64_128(r22, s22), mul64x64_128(r20 * 2, r21));
     d[2] = add128(mul64x64_128(r21, r21), mul64x64_128(r22 * 2, r20));
 
+    // Each term of `d` can be much larger than 2^44. Carry the extra bits to
+    // get back to 44-bit limbs.
     r20 = lo128(d[0]) & 0xfffffffffff;
     c = shr128(d[0], 44);
     d[1] = add128_64(d[1], c);
@@ -177,10 +204,29 @@ static void poly1305_first_block(poly1305_state_internal *st,
     d[2] = add128_64(d[2], c);
     r22 = lo128(d[2]) & 0x3ffffffffff;
     c = shr128(d[2], 42);
+
+    // Reduce down to 130 bits. `r20` may then exceed 44 bits, so carry again.
     r20 += c * 5;
     c = (r20 >> 44);
     r20 = r20 & 0xfffffffffff;
     r21 += c;
+    c = (r21 >> 44);
+    r21 = r21 & 0xfffffffffff;
+    r22 += c;
+
+    // `r22` may be too big, so reduce and carry again. This may be unnecessary.
+    // We seem to accept a looser `r22` (and thus a looser `R24`). Still, target
+    // tight bounds for simplicity.
+    c = (r22 >> 42);
+    r22 = r22 & 0x3ffffffffff;
+    r20 += c * 5;
+    c = (r20 >> 44);
+    r20 = r20 & 0xfffffffffff;
+    r21 += c;
+    // This carry chain can stop at `r21`. If `c` is non-zero, `r21` must have
+    // overflowed in the previous carry chain, making it less than the old `c`,
+    // which is small.
+    declassify_assert(r21 <= 0xfffffffffff);
 
     p->R20.v = _mm_shuffle_epi32(_mm_cvtsi32_si128((uint32_t)(r20) & 0x3ffffff),
                                  _MM_SHUFFLE(1, 0, 1, 0));
@@ -228,8 +274,8 @@ static void poly1305_first_block(poly1305_state_internal *st,
   st->H[4] = _mm_or_si128(_mm_srli_epi64(T6, 40), HIBIT);
 }
 
-static void poly1305_blocks(poly1305_state_internal *st, const uint8_t *m,
-                            size_t bytes) {
+void poly1305_blocks(poly1305_state_internal *st, const uint8_t *m,
+                     size_t bytes) {
   const xmmi MMASK =
       _mm_load_si128((const xmmi *)poly1305_x64_sse2_message_mask);
   const xmmi FIVE = _mm_load_si128((const xmmi *)poly1305_x64_sse2_5);
@@ -248,7 +294,7 @@ static void poly1305_blocks(poly1305_state_internal *st, const uint8_t *m,
   H4 = st->H[4];
 
   while (bytes >= 64) {
-    // H *= [r^4,r^4]
+    // H *= [r⁴, r⁴]
     p = &st->P[0];
     T0 = _mm_mul_epu32(H0, p->R20.v);
     T1 = _mm_mul_epu32(H0, p->R21.v);
@@ -296,7 +342,7 @@ static void poly1305_blocks(poly1305_state_internal *st, const uint8_t *m,
     T5 = _mm_mul_epu32(H4, p->R20.v);
     T4 = _mm_add_epi64(T4, T5);
 
-    // H += [Mx,My]*[r^2,r^2]
+    // H += [Mx,My]⋅[r², r²]
     T5 = _mm_unpacklo_epi64(_mm_loadl_epi64((const xmmi *)(m + 0)),
                             _mm_loadl_epi64((const xmmi *)(m + 16)));
     T6 = _mm_unpacklo_epi64(_mm_loadl_epi64((const xmmi *)(m + 8)),
@@ -419,8 +465,8 @@ static void poly1305_blocks(poly1305_state_internal *st, const uint8_t *m,
   st->H[4] = H4;
 }
 
-static size_t poly1305_combine(poly1305_state_internal *st, const uint8_t *m,
-                               size_t bytes) {
+size_t poly1305_combine(poly1305_state_internal *st, const uint8_t *m,
+                        size_t bytes) {
   const xmmi MMASK =
       _mm_load_si128((const xmmi *)poly1305_x64_sse2_message_mask);
   const xmmi HIBIT = _mm_load_si128((const xmmi *)poly1305_x64_sse2_1shl128);
@@ -636,6 +682,7 @@ static size_t poly1305_combine(poly1305_state_internal *st, const uint8_t *m,
   H3 = _mm_add_epi64(T3, _mm_srli_si128(T3, 8));
   H4 = _mm_add_epi64(T4, _mm_srli_si128(T4, 8));
 
+  // We need minimal limbs, so carry excess bits across each limb.
   t0 = _mm_cvtsi128_si32(H0);
   c = (t0 >> 26);
   t0 &= 0x3ffffff;
@@ -651,10 +698,30 @@ static size_t poly1305_combine(poly1305_state_internal *st, const uint8_t *m,
   t4 = _mm_cvtsi128_si32(H4) + c;
   c = (t4 >> 26);
   t4 &= 0x3ffffff;
+
+  // Reduce final carry back into the first limb. t0 may get out of bounds, so
+  // carry again.
   t0 = t0 + (c * 5);
   c = (t0 >> 26);
   t0 &= 0x3ffffff;
   t1 = t1 + c;
+  c = (t1 >> 26);
+  t1 &= 0x3ffffff;
+  t2 += c;
+  c = (t2 >> 26);
+  t2 &= 0x3ffffff;
+  t3 += c;
+  c = (t3 >> 26);
+  t3 &= 0x3ffffff;
+  t4 += c;
+  c = (t4 >> 26);
+  t4 &= 0x3ffffff;
+
+  // Reduce again. This time, `t0` remains in bounds: if `c` is non-zero, `t0`
+  // must have overflowed above, leaving it less than the previous `c * 5`, and
+  // thus unable to overflow here.
+  t0 += c * 5;
+  declassify_assert(t0 <= 0x3ffffff);
 
   st->HH[0] = ((t0) | (t1 << 26)) & UINT64_C(0xfffffffffff);
   st->HH[1] = ((t1 >> 18) | (t2 << 8) | (t3 << 34)) & UINT64_C(0xfffffffffff);
@@ -662,6 +729,8 @@ static size_t poly1305_combine(poly1305_state_internal *st, const uint8_t *m,
 
   return consumed;
 }
+
+}  // namespace
 
 void CRYPTO_poly1305_update(poly1305_state *state, const uint8_t *m,
                             size_t bytes) {
@@ -680,7 +749,7 @@ void CRYPTO_poly1305_update(poly1305_state *state, const uint8_t *m,
       m += 32;
       bytes -= 32;
     } else {
-      want = poly1305_min(32 - st->leftover, bytes);
+      want = std::min(32 - st->leftover, uint64_t{bytes});
       OPENSSL_memcpy(st->buffer + st->leftover, m, want);
       bytes -= want;
       m += want;
@@ -696,7 +765,7 @@ void CRYPTO_poly1305_update(poly1305_state *state, const uint8_t *m,
 
   // handle leftover
   if (st->leftover) {
-    want = poly1305_min(64 - st->leftover, bytes);
+    want = std::min(64 - st->leftover, uint64_t{bytes});
     OPENSSL_memcpy(st->buffer + st->leftover, m, want);
     bytes -= want;
     m += want;
@@ -806,6 +875,10 @@ poly1305_donna_atmost15bytes:
   goto poly1305_donna_mul;
 
 poly1305_donna_finish:
+  // At this point, `h1` and `h2` are 44 and 42 bits, but `h0` may be over 44
+  // bits. Carry those bits.
+  declassify_assert(h1 <= 0xfffffffffff);
+  declassify_assert(h2 <= 0x3ffffffffff);
   c = (h0 >> 44);
   h0 &= 0xfffffffffff;
   h1 += c;
@@ -815,6 +888,14 @@ poly1305_donna_finish:
   c = (h2 >> 42);
   h2 &= 0x3ffffffffff;
   h0 += c * 5;
+  // This function still works if `h0` is just above 2^44-1, but target tighter
+  // bounds for simplicity.
+  c = (h0 >> 44);
+  h0 &= 0xfffffffffff;
+  h1 += c;
+  // `h1` must be 44 bits. If `c` is non-zero, `h1` must have overflowed in the
+  // previous carry chain, making it less than the old `c`, which is small.
+  declassify_assert(h1 <= 0xfffffffffff);
 
   g0 = h0 + 5;
   c = (g0 >> 44);

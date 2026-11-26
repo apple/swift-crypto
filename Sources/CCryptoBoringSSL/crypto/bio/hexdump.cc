@@ -20,6 +20,8 @@
 #include "../internal.h"
 
 
+using namespace bssl;
+
 namespace {
 // hexdump_ctx contains the state of a hexdump.
 struct hexdump_ctx {
@@ -44,8 +46,8 @@ static char to_char(uint8_t b) {
   return b;
 }
 
-// hexdump_write adds |len| bytes of |data| to the current hex dump described by
-// |ctx|.
+// hexdump_write adds `len` bytes of `data` to the current hex dump described by
+// `ctx`.
 static int hexdump_write(struct hexdump_ctx *ctx, const uint8_t *data,
                          size_t len) {
   char buf[10];
@@ -58,7 +60,9 @@ static int hexdump_write(struct hexdump_ctx *ctx, const uint8_t *data,
   for (size_t i = 0; i < len; i++) {
     if (ctx->used == 0) {
       // The beginning of a line.
-      BIO_indent(ctx->bio, ctx->indent, UINT_MAX);
+      if (!BIO_indent(ctx->bio, ctx->indent, UINT_MAX)) {
+        return 0;
+      }
 
       hexbyte(&buf[0], ctx->n >> 24);
       hexbyte(&buf[2], ctx->n >> 16);
@@ -104,9 +108,9 @@ static int hexdump_write(struct hexdump_ctx *ctx, const uint8_t *data,
   return 1;
 }
 
-// finish flushes any buffered data in |ctx|.
+// finish flushes any buffered data in `ctx`.
 static int finish(struct hexdump_ctx *ctx) {
-  // See the comments in |hexdump| for the details of this format.
+  // See the comments in `hexdump` for the details of this format.
   const unsigned n_bytes = ctx->used;
   unsigned l;
   char buf[5];

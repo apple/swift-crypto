@@ -28,18 +28,20 @@
 #include "internal.h"
 
 
-void x509_algor_init(X509_ALGOR *alg) {
+using namespace bssl;
+
+void bssl::x509_algor_init(X509_ALGOR *alg) {
   OPENSSL_memset(alg, 0, sizeof(X509_ALGOR));
   alg->algorithm = const_cast<ASN1_OBJECT *>(OBJ_get_undef());
 }
 
-void x509_algor_cleanup(X509_ALGOR *alg) {
+void bssl::x509_algor_cleanup(X509_ALGOR *alg) {
   ASN1_OBJECT_free(alg->algorithm);
   ASN1_TYPE_free(alg->parameter);
 }
 
-X509_ALGOR *X509_ALGOR_new(void) {
-  bssl::UniquePtr<X509_ALGOR> ret = bssl::MakeUnique<X509_ALGOR>();
+X509_ALGOR *X509_ALGOR_new() {
+  UniquePtr<X509_ALGOR> ret = MakeUnique<X509_ALGOR>();
   if (ret == nullptr) {
     return nullptr;
   }
@@ -54,14 +56,14 @@ void X509_ALGOR_free(X509_ALGOR *alg) {
   }
 }
 
-int x509_parse_algorithm(CBS *cbs, X509_ALGOR *out) {
+int bssl::x509_parse_algorithm(CBS *cbs, X509_ALGOR *out) {
   CBS seq;
   if (!CBS_get_asn1(cbs, &seq, CBS_ASN1_SEQUENCE)) {
     OPENSSL_PUT_ERROR(ASN1, ASN1_R_DECODE_ERROR);
     return 0;
   }
 
-  bssl::UniquePtr<ASN1_OBJECT> obj(asn1_parse_object(&seq, /*tag=*/0));
+  UniquePtr<ASN1_OBJECT> obj(asn1_parse_object(&seq, /*tag=*/0));
   if (obj == nullptr) {
     return 0;
   }
@@ -86,7 +88,7 @@ int x509_parse_algorithm(CBS *cbs, X509_ALGOR *out) {
   return 1;
 }
 
-int x509_marshal_algorithm(CBB *out, const X509_ALGOR *in) {
+int bssl::x509_marshal_algorithm(CBB *out, const X509_ALGOR *in) {
   CBB seq;
   return CBB_add_asn1(out, &seq, CBS_ASN1_SEQUENCE) &&
          asn1_marshal_object(&seq, in->algorithm, /*tag=*/0) &&
@@ -95,27 +97,27 @@ int x509_marshal_algorithm(CBB *out, const X509_ALGOR *in) {
 }
 
 X509_ALGOR *d2i_X509_ALGOR(X509_ALGOR **out, const uint8_t **inp, long len) {
-  return bssl::D2IFromCBS(
-      out, inp, len, [](CBS *cbs) -> bssl::UniquePtr<X509_ALGOR> {
-        bssl::UniquePtr<X509_ALGOR> ret(X509_ALGOR_new());
-        if (ret == nullptr || !x509_parse_algorithm(cbs, ret.get())) {
-          return nullptr;
-        }
-        return ret;
-      });
+  return D2IFromCBS(out, inp, len, [](CBS *cbs) -> UniquePtr<X509_ALGOR> {
+    UniquePtr<X509_ALGOR> ret(X509_ALGOR_new());
+    if (ret == nullptr || !x509_parse_algorithm(cbs, ret.get())) {
+      return nullptr;
+    }
+    return ret;
+  });
 }
 
 int i2d_X509_ALGOR(const X509_ALGOR *in, uint8_t **outp) {
-  return bssl::I2DFromCBB(/*initial_capacity=*/32, outp, [&](CBB *cbb) -> bool {
+  return I2DFromCBB(/*initial_capacity=*/32, outp, [&](CBB *cbb) -> bool {
     return x509_marshal_algorithm(cbb, in);
   });
 }
 
-IMPLEMENT_EXTERN_ASN1_SIMPLE(X509_ALGOR, X509_ALGOR_new, X509_ALGOR_free,
-                             x509_parse_algorithm, i2d_X509_ALGOR)
+IMPLEMENT_EXTERN_ASN1_PARSE_INTO(X509_ALGOR, X509_ALGOR_new, X509_ALGOR_free,
+                                 CBS_ASN1_SEQUENCE, x509_parse_algorithm,
+                                 x509_marshal_algorithm)
 
 X509_ALGOR *X509_ALGOR_dup(const X509_ALGOR *alg) {
-  bssl::UniquePtr<X509_ALGOR> copy(X509_ALGOR_new());
+  UniquePtr<X509_ALGOR> copy(X509_ALGOR_new());
   if (copy == nullptr || !X509_ALGOR_copy(copy.get(), alg)) {
     return nullptr;
   }
@@ -123,11 +125,11 @@ X509_ALGOR *X509_ALGOR_dup(const X509_ALGOR *alg) {
 }
 
 int X509_ALGOR_copy(X509_ALGOR *dst, const X509_ALGOR *src) {
-  bssl::UniquePtr<ASN1_OBJECT> algorithm(OBJ_dup(src->algorithm));
+  UniquePtr<ASN1_OBJECT> algorithm(OBJ_dup(src->algorithm));
   if (algorithm == nullptr) {
     return 0;
   }
-  bssl::UniquePtr<ASN1_TYPE> parameter;
+  UniquePtr<ASN1_TYPE> parameter;
   if (src->parameter != nullptr) {
     parameter.reset(ASN1_TYPE_new());
     if (parameter == nullptr ||
@@ -148,10 +150,10 @@ int X509_ALGOR_set0(X509_ALGOR *alg, ASN1_OBJECT *aobj, int ptype, void *pval) {
     return 0;
   }
   if (ptype != V_ASN1_UNDEF) {
-    if (alg->parameter == NULL) {
+    if (alg->parameter == nullptr) {
       alg->parameter = ASN1_TYPE_new();
     }
-    if (alg->parameter == NULL) {
+    if (alg->parameter == nullptr) {
       return 0;
     }
   }
@@ -165,7 +167,7 @@ int X509_ALGOR_set0(X509_ALGOR *alg, ASN1_OBJECT *aobj, int ptype, void *pval) {
   if (ptype == V_ASN1_UNDEF) {
     if (alg->parameter) {
       ASN1_TYPE_free(alg->parameter);
-      alg->parameter = NULL;
+      alg->parameter = nullptr;
     }
   } else {
     ASN1_TYPE_set(alg->parameter, ptype, pval);
@@ -175,18 +177,18 @@ int X509_ALGOR_set0(X509_ALGOR *alg, ASN1_OBJECT *aobj, int ptype, void *pval) {
 
 void X509_ALGOR_get0(const ASN1_OBJECT **out_obj, int *out_param_type,
                      const void **out_param_value, const X509_ALGOR *alg) {
-  if (out_obj != NULL) {
+  if (out_obj != nullptr) {
     *out_obj = alg->algorithm;
   }
-  if (out_param_type != NULL) {
+  if (out_param_type != nullptr) {
     int type = V_ASN1_UNDEF;
-    const void *value = NULL;
-    if (alg->parameter != NULL) {
+    const void *value = nullptr;
+    if (alg->parameter != nullptr) {
       type = alg->parameter->type;
       value = asn1_type_value_as_pointer(alg->parameter);
     }
     *out_param_type = type;
-    if (out_param_value != NULL) {
+    if (out_param_value != nullptr) {
       *out_param_value = value;
     }
   }
@@ -203,18 +205,14 @@ int X509_ALGOR_set_md(X509_ALGOR *alg, const EVP_MD *md) {
     param_type = V_ASN1_NULL;
   }
 
-  return X509_ALGOR_set0(alg, OBJ_nid2obj(EVP_MD_type(md)), param_type, NULL);
+  return X509_ALGOR_set0(alg, OBJ_nid2obj(EVP_MD_type(md)), param_type,
+                         nullptr);
 }
 
-// X509_ALGOR_cmp returns 0 if |a| and |b| are equal and non-zero otherwise.
 int X509_ALGOR_cmp(const X509_ALGOR *a, const X509_ALGOR *b) {
-  int rv;
-  rv = OBJ_cmp(a->algorithm, b->algorithm);
-  if (rv) {
-    return rv;
-  }
-  if (!a->parameter && !b->parameter) {
-    return 0;
+  int ret = OBJ_cmp(a->algorithm, b->algorithm);
+  if (ret != 0) {
+    return ret;
   }
   return ASN1_TYPE_cmp(a->parameter, b->parameter);
 }

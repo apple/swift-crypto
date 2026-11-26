@@ -25,24 +25,28 @@ extern "C" {
 // env_md_st is typoed ("evp" -> "env"), but the typo comes from OpenSSL and
 // some consumers forward-declare these structures so we're leaving it alone.
 struct env_md_st {
-  // type contains a NID identifing the digest function. (For example,
+  // type contains a NID identifying the digest function. (For example,
   // NID_md5.)
   int type;
 
   // md_size contains the size, in bytes, of the resulting digest.
   unsigned md_size;
 
-  // flags contains the OR of |EVP_MD_FLAG_*| values.
+  // flags contains the OR of `EVP_MD_FLAG_*` values.
   uint32_t flags;
 
-  // init initialises the state in |ctx->md_data|.
+  // init initialises the state in `ctx->md_data`.
   void (*init)(EVP_MD_CTX *ctx);
 
-  // update hashes |len| bytes of |data| into the state in |ctx->md_data|.
+  // update hashes `len` bytes of `data` into the state in `ctx->md_data`.
   void (*update)(EVP_MD_CTX *ctx, const void *data, size_t count);
 
-  // final completes the hash and writes |md_size| bytes of digest to |out|.
+  // final completes the hash and writes `md_size` bytes of digest to `out`.
   void (*final)(EVP_MD_CTX *ctx, uint8_t *out);
+
+  // squeeze writes the `out_len` bytes of digest to `out`.
+  // It is only applicable to extendable output functions.
+  void (*squeeze)(EVP_MD_CTX *ctx, uint8_t *out, size_t out_len);
 
   // block_size contains the hash's native block size.
   unsigned block_size;
@@ -51,15 +55,15 @@ struct env_md_st {
   unsigned ctx_size;
 };
 
-// evp_md_pctx_ops contains function pointers to allow the |pctx| member of
-// |EVP_MD_CTX| to be manipulated without breaking layering by calling EVP
+// evp_md_pctx_ops contains function pointers to allow the `pctx` member of
+// `EVP_MD_CTX` to be manipulated without breaking layering by calling EVP
 // functions.
 struct evp_md_pctx_ops {
-  // free is called when an |EVP_MD_CTX| is being freed and the |pctx| also
+  // free is called when an `EVP_MD_CTX` is being freed and the `pctx` also
   // needs to be freed.
   void (*free)(EVP_PKEY_CTX *pctx);
 
-  // dup is called when an |EVP_MD_CTX| is copied and so the |pctx| also needs
+  // dup is called when an `EVP_MD_CTX` is copied and so the `pctx` also needs
   // to be copied.
   EVP_PKEY_CTX *(*dup)(EVP_PKEY_CTX *pctx);
 };
