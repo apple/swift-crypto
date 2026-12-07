@@ -498,6 +498,27 @@ extension _RSA.Signing.PublicKey {
     public func isValidSignature<D: DataProtocol>(_ signature: _RSA.Signing.RSASignature, for data: D, padding: _RSA.Signing.Padding) -> Bool {
         return self.isValidSignature(signature, for: SHA256.hash(data: data), padding: padding)
     }
+
+    /// Verifies an RSASSA-PKCS1-v1_5 signature against a caller-supplied payload, without checking that the payload is a `DigestInfo`.
+    ///
+    /// - Warning: This is a building block for a signature scheme, not a complete one. The padding is checked and the
+    ///   recovered payload is compared with `payload`, but nothing checks that `payload` is appropriate. The caller is
+    ///   responsible for that, normally by making it the DER-encoded `DigestInfo` of the message. Accepting arbitrary
+    ///   payloads is not a secure signature scheme.
+    ///
+    /// Prefer `isValidSignature(_:for:padding:)` unless you must interoperate with signers that do not produce a
+    /// `DigestInfo`, such as some smart cards and HSMs.
+    ///
+    /// - Parameters:
+    ///   - signature: The signature to verify.
+    ///   - payload: The exact bytes the signature must carry inside the PKCS#1 v1.5 padding. An empty payload never verifies.
+    /// - Returns: True if the signature is valid for `payload`, false otherwise.
+    public func isValidSignature<D: DataProtocol>(
+        _ signature: _RSA.Signing.RSASignature,
+        forUnsafeUncheckedPKCS1v15Payload payload: D
+    ) -> Bool {
+        self.backing.isValidSignature(signature, forUnsafeUncheckedPKCS1v15Payload: payload)
+    }
 }
 
 @available(macOS 10.15, iOS 13, watchOS 6, tvOS 13, macCatalyst 13, visionOS 1.0, *)
