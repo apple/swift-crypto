@@ -506,7 +506,7 @@ extension _RSA.Signing.PublicKey {
     ///   responsible for that, normally by making it the DER-encoded `DigestInfo` of the message. Accepting arbitrary
     ///   payloads is not a secure signature scheme.
     ///
-    /// Prefer `isValidSignature(_:for:padding:)` unless you must interoperate with signers that do not produce a
+    /// Prefer ``isValidSignature(_:for:padding:)-1j4vl`` unless you must interoperate with signers that do not produce a
     /// `DigestInfo`, such as some smart cards and HSMs.
     ///
     /// - Parameters:
@@ -515,9 +515,9 @@ extension _RSA.Signing.PublicKey {
     /// - Returns: True if the signature is valid for `payload`, false otherwise.
     public func isValidSignature<D: DataProtocol>(
         _ signature: _RSA.Signing.RSASignature,
-        forUnsafeUncheckedPKCS1v15Payload payload: D
+        forUnsafeUncheckedPKCS1v1_5Payload payload: D
     ) -> Bool {
-        self.backing.isValidSignature(signature, forUnsafeUncheckedPKCS1v15Payload: payload)
+        self.backing.isValidSignature(signature, forUnsafeUncheckedPKCS1v1_5Payload: payload)
     }
 }
 

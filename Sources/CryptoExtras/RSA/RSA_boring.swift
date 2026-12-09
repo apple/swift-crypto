@@ -196,9 +196,9 @@ extension BoringSSLRSAPublicKey {
 
     func isValidSignature<D: DataProtocol>(
         _ signature: _RSA.Signing.RSASignature,
-        forUnsafeUncheckedPKCS1v15Payload payload: D
+        forUnsafeUncheckedPKCS1v1_5Payload payload: D
     ) -> Bool {
-        self.backing.isValidSignature(signature, forUnsafeUncheckedPKCS1v15Payload: payload)
+        self.backing.isValidSignature(signature, forUnsafeUncheckedPKCS1v1_5Payload: payload)
     }
 
     internal func encrypt<D: DataProtocol>(_ data: D, padding: _RSA.Encryption.Padding) throws -> Data {
@@ -418,14 +418,13 @@ extension BoringSSLRSAPublicKey {
 
         fileprivate func isValidSignature<D: DataProtocol>(
             _ signature: _RSA.Signing.RSASignature,
-            forUnsafeUncheckedPKCS1v15Payload payload: D
+            forUnsafeUncheckedPKCS1v1_5Payload payload: D
         ) -> Bool {
             // BoringSSL accepts an empty recovered payload, so an empty expected payload must be rejected here.
             guard !payload.isEmpty else { return false }
-            let expected = Array(payload)
             let rsaPublicKey = CCryptoBoringSSL_EVP_PKEY_get0_RSA(self.pointer)
 
-            return withUnsafeTemporaryAllocation(byteCount: self.modulusByteCount, alignment: 1) { recovered in
+            return withUnsafeTemporaryAllocation(of: UInt8.self, capacity: self.modulusByteCount) { recovered in
                 signature.withUnsafeBytes { signaturePtr in
                     var recoveredCount = 0
                     // Checks signature length, range and the PKCS#1 v1.5 type 1 padding, and returns the payload.
@@ -438,10 +437,10 @@ extension BoringSSLRSAPublicKey {
                             signaturePtr.baseAddress,
                             signaturePtr.count,
                             RSA_PKCS1_PADDING
-                        ) == 1,
-                        recoveredCount == expected.count
+                        ) == 1
                     else { return false }
-                    return CCryptoBoringSSL_CRYPTO_memcmp(recovered.baseAddress, expected, expected.count) == 0
+                    // Everything here is public, so a variable-time comparison is fine.
+                    return recovered.prefix(recoveredCount).elementsEqual(payload)
                 }
             }
         }
