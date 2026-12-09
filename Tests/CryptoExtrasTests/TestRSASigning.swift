@@ -336,8 +336,43 @@ final class TestRSASigning: XCTestCase {
         try implicitHashingWithImplicitPadding(key: key, data: data)
     }
 
-    // Vectors generated with a fixed 2048-bit key (public half below). The signatures are the raw RSA private-key
-    // operation over `00 01 FF.. 00 || payload`; the DigestInfo one was cross-checked against `openssl dgst -sha256 -sign`.
+    // Test-only 2048-bit key. Its modulus starts with 0x8 so that `signature + n` still fits in 256 bytes.
+    //
+    // Raw-padded signatures were produced from the private exponent `d` (`openssl rsa -noout -text`) with Python:
+    //   block = b"\x00\x01" + b"\xff" * (256 - 3 - len(payload)) + b"\x00" + payload
+    //   sig = pow(int.from_bytes(block, "big"), d, n).to_bytes(256, "big")
+    // The DigestInfo signature was cross-checked against `openssl dgst -sha256 -sign` over "hello".
+    private static let uncheckedPayloadPrivateKeyPEM = """
+        -----BEGIN PRIVATE KEY-----
+        MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQCLFUHREOK5nE8p
+        UNHgA0d9EcsUa6Z3S2IreT+bKv18t559l2FkWLZIIGoqkRQRRmNG45CysfZhltQv
+        yLRkxTQkPVdK330t/gRWwILWHP07Js1vZRYQcUZ3ivRWoJBcNK4a8MzeAspGIEBI
+        1i54WvVMOgRbngqlHeMJiYRH0NsRX9TEvZjqKtKqwZDFkMSDvujKID2WFDAUjBX3
+        ODMSlunqDVd5OhrSLN9GlcbWTPYY2Ac2IWxT77FeEl0ee7Di8tYtJoR1FvAlDwet
+        n8cARW1b5bxH1iUYc0sy5dfGr2iV9cTMIp269iK7vZ9eOwQ9BEImCGuE/4NRMbM3
+        /SFdA7FDAgMBAAECggEAAjDXwW0S+70JE9GSxL8Pv/0AQ1Nml19H7egDnj/1hFEt
+        Zfr09dIvulFlHxVYwyqI/YaM8qAAvAcQ3tkXQ8y6JmWfUuJIbLr+Rd3q4yJACaEs
+        KMnnP+8lNg7A3bijqSDiwhn4eCeydbLG/Ypb9pOkNigJEc93t+movgDaTfoFAV63
+        EwZ3cg+u4KsRiUJY082mt8ajquDDcM/ZKqZUk/uRzJ7viWvN1d0abqYveu8Xu/sU
+        AE9VhWp/vmNTjZkDnYpnIXCy0NfN4hAO86VAyWmnn0XldsPJ2HSgD33m8gtK8Jd6
+        QK93t4nco/q9p5wi3NhORTThmZUFnEYg03Xaji4X3QKBgQDDwVEgJLMUSghaIuHg
+        DxN24OGZs6CelwhYOPoJqD9yMXfaONrBPWDKKpRNWCmTC3ZGbKefKjJpnaR+YGY7
+        5I3Xn2rSf7v2sIt3G+Zw4vODZ5X9SqCgs3egVIADm0xgAr+Ce4arqiOsjDOBezTN
+        QaniScwVB1H4X+KUeGrizgvjhwKBgQC14v6+0gP1+YefOgdHHeFMM5jMBScZNbrj
+        tTy4BQaIKjRaQNzhNdV9J9iXrvwM/oyaSW6dx+dxfIJDvI6C4895EytTnLdCWc1n
+        i3CRxTK6CDmD30loVYlMCqZgf19RVMM7ejdSSznIOreOFLfkVvbnVhU/zE3fv3jv
+        750EPVrrZQKBgF6nNhvtwu2XkoxK+58EiyvbNxrD4XFtpCpMepJ62RrVUpehEB2K
+        GSgICKeRbqDcVPdeiHqMw82P3T8CS8zACdnuCo/4FaIF4ZnZUsbY5lhumPbdw+eQ
+        f9J1qWSVDgwKqCFmq0qMPS2sqSb9tR1el8+EUXsFjBwl+QBDbaN3cAY3AoGBAIvn
+        gJ9yl41aVJGLZxGy0Bt3DK7Rv9NKWujP/VZmtzGBlSdfAQdSC1brkVSLSmEMY0ZB
+        +Y3vt/y5EtHbdZsEdA/jSM5Vmzi0LqTYwsu9bVle/i6LT8GrGaKeBn/vOXgrxMg5
+        J9hq+JUlZQ8qrJA8vEoREuMx2Syj8PhNzO736rlpAoGBAIIomoVHwYKf3H0PbC0v
+        Fp+sz0EWOPWmQKjUN2IbyS+4VmqRhoAws3oZVnH0QerRv/TQW9QzSSWI+i3V/k8/
+        fE0g24KBfuPxKKc+zYBAAsqvwd7rzEcHaojo9iqsWV7XH22YVE8p7EcgMTbxUdNI
+        e2ZRq0HIIUsaCd7gsbfarrph
+        -----END PRIVATE KEY-----
+        """
+
     private static let uncheckedPayloadPublicKeyPEM = """
         -----BEGIN PUBLIC KEY-----
         MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAixVB0RDiuZxPKVDR4ANH
@@ -358,105 +393,107 @@ final class TestRSASigning: XCTestCase {
     private static let uncheckedPayloadDigest = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
     private static let uncheckedPayloadDigestInfo = "3031300d060960864801650304020105000420" + uncheckedPayloadDigest
 
-    func testUncheckedPKCS1v15PayloadDigestInfo() throws {
+    // Signature over `uncheckedPayloadDigestInfo`.
+    private static let uncheckedPayloadDigestInfoSignature =
+        "5c349c16d2661373f1d423d3fd0e1c9a6d592bc02c9b5b34315c795074b0384f" +
+        "861e7f292bc3052d24434e1ef4ffa5319e9f739ffed790a445514fd8390c2662" +
+        "29a5508829115bff4331572de4b6df474faf630d77263536ee449a72bedaea9e" +
+        "ed873637e191f0b56901ed7ad2a0e4a4452d1b89d5c795c456561191d4c5859b" +
+        "fc40a1728424061bbafa4c2670a6a89cc899e0f69ec4b283fb964df343664aa6" +
+        "2a1440e83f27a2941017e877c7e25d8bd3e3bf633e8dd01bc2bb0697c5af24de" +
+        "6b74d2fcf8660afbb0211c62282e1407dc23e299964ad9bd69d081bf2f90ef98" +
+        "331032d80eb78e33689b783f225104d270acb8f6369e49bd1d3df73ab4c11d50"
+
+    // Signature over the bare `uncheckedPayloadDigest`, with no DigestInfo.
+    private static let uncheckedPayloadBareDigestSignature =
+        "36ba808971fb724f77eee828e93f7609d68262719f2bae9ca1c2ee8539f1be9e" +
+        "75e6a417db0efb66a7398069b41cabc5105611e63011591787a02cabefa0cb8d" +
+        "78be3e3540c4e29cb8b808e1b70855656143bd1c293ea69feca7c0595eda9280" +
+        "c8f62b1c39a55e82c80b82f4f5ea569d1c7544e371de75d6a5992a1369838d6a" +
+        "4f0acdcc527dcba3c04f79ad0b44873cd136d923d3b10f3f06042940a52a842c" +
+        "2c2e4273356a7a336e9ba8eaae16dd1a9331cf7350fd82d9d6f1f67bdd9a50a8" +
+        "97cd77e4909ce4d047c4997edd30014398011b78fb7e00c965cf24f2edd5dc93" +
+        "ffcb8ab09a08d8904cebc4cd050b8c9fee50bc63ae744ca2696c34c40e18d603"
+
+    // Signature over an empty payload: the block is `00 01 FF.. 00`.
+    private static let uncheckedPayloadEmptySignature =
+        "128d263af87fd31b5223ad73524690cff61634e2c164837d39b93fe7848e3809" +
+        "0cfc43a6621667a131395b58558de0c21a61d776933a9f373c02652f9f5eea7c" +
+        "17afef02123470df2962c299eac73fffb11b756e35f289048a1c5934d0253d90" +
+        "470e8982c89f92353d1c2eb9abdb46be6588c81bd7558c65992428500ab7c1f5" +
+        "e6b74a01f0c9713e3c5894d845ecf68710b8e8cd62da251d59c95a0d0fe7e3f0" +
+        "0d6a0c6426c25ddfda5609bbad412f0dd2419ffeadb293cc03fadc7d938fe0b3" +
+        "1f92456d75cd059bec887deeb692e62a32f6dedb9f5b48a6e6c377e37e5dda55" +
+        "1514afe38c10a923d0ee26fbd949dcba48726f7ec53302cc3ef3a1e86d4adb5c"
+
+    // `uncheckedPayloadDigestInfoSignature` plus the modulus: same value mod n and same length, but not less than n.
+    private static let uncheckedPayloadOutOfRangeSignature =
+        "e749dde7e348cd1040fd74a5dd1164177f24402bd312a6965cd5b8eb9fadb507" +
+        "249c168a901bbb7544ad78b00910eb94e5830452b0cdf23b1981188c9dd15a86" +
+        "66fc9b67a63f5a0399f1da0401b41a6e1d1ec82387977bae7938f1134f371f4d" +
+        "08780315e45c36d5a94ac3a94afbd9f07f317727e06cb3a75fdf95d9a5a096fb" +
+        "d1055f0b6e4ed8c67c8b11b7352a678592ba1e8cb2f4c710118d862655fd3490" +
+        "376bba2259f9cf7356adaf4e14d87663db19e0cf927d8179d5182513769217b4" +
+        "989b57720f56300ab7cebc2928738163c1e02a6fbb634d089cb65985def9858d" +
+        "f7dc5575c9adb0ef263ad67a268e091496b5247b36219aeed075f45c11c4ce93"
+
+    func testUncheckedPKCS1v1_5PayloadDigestInfo() throws {
         let key = try _RSA.Signing.PublicKey(pemRepresentation: Self.uncheckedPayloadPublicKeyPEM)
-        let signature = try Self.uncheckedPayloadSignature(
-            "5c349c16d2661373f1d423d3fd0e1c9a6d592bc02c9b5b34315c795074b0384f" +
-            "861e7f292bc3052d24434e1ef4ffa5319e9f739ffed790a445514fd8390c2662" +
-            "29a5508829115bff4331572de4b6df474faf630d77263536ee449a72bedaea9e" +
-            "ed873637e191f0b56901ed7ad2a0e4a4452d1b89d5c795c456561191d4c5859b" +
-            "fc40a1728424061bbafa4c2670a6a89cc899e0f69ec4b283fb964df343664aa6" +
-            "2a1440e83f27a2941017e877c7e25d8bd3e3bf633e8dd01bc2bb0697c5af24de" +
-            "6b74d2fcf8660afbb0211c62282e1407dc23e299964ad9bd69d081bf2f90ef98" +
-            "331032d80eb78e33689b783f225104d270acb8f6369e49bd1d3df73ab4c11d50"
-        )
+        let signature = try Self.uncheckedPayloadSignature(Self.uncheckedPayloadDigestInfoSignature)
         let digestInfo = try Array(hexString: Self.uncheckedPayloadDigestInfo)
-        XCTAssertTrue(key.isValidSignature(signature, forUnsafeUncheckedPKCS1v15Payload: digestInfo))
+        XCTAssertTrue(key.isValidSignature(signature, forUnsafeUncheckedPKCS1v1_5Payload: digestInfo))
         // Agrees with the checked API.
         XCTAssertTrue(key.isValidSignature(signature, for: Array("hello".utf8), padding: .insecurePKCS1v1_5))
-        // Wrong, truncated and extended payloads are rejected.
-        XCTAssertFalse(key.isValidSignature(signature, forUnsafeUncheckedPKCS1v15Payload: Array("hellp".utf8)))
-        XCTAssertFalse(key.isValidSignature(signature, forUnsafeUncheckedPKCS1v15Payload: digestInfo.dropLast()))
-        XCTAssertFalse(key.isValidSignature(signature, forUnsafeUncheckedPKCS1v15Payload: digestInfo.dropFirst()))
-        XCTAssertFalse(key.isValidSignature(signature, forUnsafeUncheckedPKCS1v15Payload: digestInfo + [0]))
-        // Non-contiguous DataProtocol input works.
-        XCTAssertTrue(key.isValidSignature(signature, forUnsafeUncheckedPKCS1v15Payload: Data(digestInfo)[...]))
+        // Same-length mismatch, so the byte comparison is what rejects it.
+        var wrongLastByte = digestInfo
+        wrongLastByte[wrongLastByte.count - 1] ^= 1
+        XCTAssertFalse(key.isValidSignature(signature, forUnsafeUncheckedPKCS1v1_5Payload: wrongLastByte))
+        // Truncated, extended and unrelated payloads are rejected.
+        XCTAssertFalse(key.isValidSignature(signature, forUnsafeUncheckedPKCS1v1_5Payload: Array("hellp".utf8)))
+        XCTAssertFalse(key.isValidSignature(signature, forUnsafeUncheckedPKCS1v1_5Payload: digestInfo.dropLast()))
+        XCTAssertFalse(key.isValidSignature(signature, forUnsafeUncheckedPKCS1v1_5Payload: digestInfo.dropFirst()))
+        XCTAssertFalse(key.isValidSignature(signature, forUnsafeUncheckedPKCS1v1_5Payload: digestInfo + [0]))
+        // Contiguous and discontiguous DataProtocol input both work.
+        let (contiguous, discontiguous) = digestInfo.asDataProtocols()
+        XCTAssertTrue(key.isValidSignature(signature, forUnsafeUncheckedPKCS1v1_5Payload: contiguous))
+        XCTAssertTrue(key.isValidSignature(signature, forUnsafeUncheckedPKCS1v1_5Payload: discontiguous))
     }
 
-    func testUncheckedPKCS1v15PayloadNonDigestInfo() throws {
+    func testUncheckedPKCS1v1_5PayloadNonDigestInfo() throws {
         let key = try _RSA.Signing.PublicKey(pemRepresentation: Self.uncheckedPayloadPublicKeyPEM)
-        // Signature over the bare SHA-256 digest, with no DigestInfo.
-        let signature = try Self.uncheckedPayloadSignature(
-            "36ba808971fb724f77eee828e93f7609d68262719f2bae9ca1c2ee8539f1be9e" +
-            "75e6a417db0efb66a7398069b41cabc5105611e63011591787a02cabefa0cb8d" +
-            "78be3e3540c4e29cb8b808e1b70855656143bd1c293ea69feca7c0595eda9280" +
-            "c8f62b1c39a55e82c80b82f4f5ea569d1c7544e371de75d6a5992a1369838d6a" +
-            "4f0acdcc527dcba3c04f79ad0b44873cd136d923d3b10f3f06042940a52a842c" +
-            "2c2e4273356a7a336e9ba8eaae16dd1a9331cf7350fd82d9d6f1f67bdd9a50a8" +
-            "97cd77e4909ce4d047c4997edd30014398011b78fb7e00c965cf24f2edd5dc93" +
-            "ffcb8ab09a08d8904cebc4cd050b8c9fee50bc63ae744ca2696c34c40e18d603"
-        )
+        let signature = try Self.uncheckedPayloadSignature(Self.uncheckedPayloadBareDigestSignature)
         let digest = try Array(hexString: Self.uncheckedPayloadDigest)
-        XCTAssertTrue(key.isValidSignature(signature, forUnsafeUncheckedPKCS1v15Payload: digest))
+        XCTAssertTrue(key.isValidSignature(signature, forUnsafeUncheckedPKCS1v1_5Payload: digest))
         XCTAssertFalse(key.isValidSignature(signature, for: Array("hello".utf8), padding: .insecurePKCS1v1_5))
-        XCTAssertFalse(key.isValidSignature(signature, forUnsafeUncheckedPKCS1v15Payload: digest.dropLast()))
+        XCTAssertFalse(key.isValidSignature(signature, forUnsafeUncheckedPKCS1v1_5Payload: digest.dropLast()))
     }
 
-    func testUncheckedPKCS1v15PayloadRejectsEmptyPayload() throws {
+    func testUncheckedPKCS1v1_5PayloadRejectsEmptyPayload() throws {
         let key = try _RSA.Signing.PublicKey(pemRepresentation: Self.uncheckedPayloadPublicKeyPEM)
-        // The recovered block is `00 01 FF.. 00` with an empty payload, which BoringSSL accepts.
-        let signature = try Self.uncheckedPayloadSignature(
-            "128d263af87fd31b5223ad73524690cff61634e2c164837d39b93fe7848e3809" +
-            "0cfc43a6621667a131395b58558de0c21a61d776933a9f373c02652f9f5eea7c" +
-            "17afef02123470df2962c299eac73fffb11b756e35f289048a1c5934d0253d90" +
-            "470e8982c89f92353d1c2eb9abdb46be6588c81bd7558c65992428500ab7c1f5" +
-            "e6b74a01f0c9713e3c5894d845ecf68710b8e8cd62da251d59c95a0d0fe7e3f0" +
-            "0d6a0c6426c25ddfda5609bbad412f0dd2419ffeadb293cc03fadc7d938fe0b3" +
-            "1f92456d75cd059bec887deeb692e62a32f6dedb9f5b48a6e6c377e37e5dda55" +
-            "1514afe38c10a923d0ee26fbd949dcba48726f7ec53302cc3ef3a1e86d4adb5c"
-        )
-        XCTAssertFalse(key.isValidSignature(signature, forUnsafeUncheckedPKCS1v15Payload: [UInt8]()))
-        XCTAssertFalse(key.isValidSignature(signature, forUnsafeUncheckedPKCS1v15Payload: [0]))
-        XCTAssertFalse(key.isValidSignature(signature, forUnsafeUncheckedPKCS1v15Payload: Data()))
+        // BoringSSL accepts the empty recovered payload, so the API must reject it explicitly.
+        let signature = try Self.uncheckedPayloadSignature(Self.uncheckedPayloadEmptySignature)
+        XCTAssertFalse(key.isValidSignature(signature, forUnsafeUncheckedPKCS1v1_5Payload: [UInt8]()))
+        XCTAssertFalse(key.isValidSignature(signature, forUnsafeUncheckedPKCS1v1_5Payload: [0]))
+        XCTAssertFalse(key.isValidSignature(signature, forUnsafeUncheckedPKCS1v1_5Payload: Data()))
     }
 
-    func testUncheckedPKCS1v15PayloadRejectsMalformedSignatures() throws {
+    func testUncheckedPKCS1v1_5PayloadRejectsMalformedSignatures() throws {
         let key = try _RSA.Signing.PublicKey(pemRepresentation: Self.uncheckedPayloadPublicKeyPEM)
         let digestInfo = try Array(hexString: Self.uncheckedPayloadDigestInfo)
-        // The valid signature plus the modulus: the same value mod n, same length, but not less than n.
-        let outOfRange = try Self.uncheckedPayloadSignature(
-            "e749dde7e348cd1040fd74a5dd1164177f24402bd312a6965cd5b8eb9fadb507" +
-            "249c168a901bbb7544ad78b00910eb94e5830452b0cdf23b1981188c9dd15a86" +
-            "66fc9b67a63f5a0399f1da0401b41a6e1d1ec82387977bae7938f1134f371f4d" +
-            "08780315e45c36d5a94ac3a94afbd9f07f317727e06cb3a75fdf95d9a5a096fb" +
-            "d1055f0b6e4ed8c67c8b11b7352a678592ba1e8cb2f4c710118d862655fd3490" +
-            "376bba2259f9cf7356adaf4e14d87663db19e0cf927d8179d5182513769217b4" +
-            "989b57720f56300ab7cebc2928738163c1e02a6fbb634d089cb65985def9858d" +
-            "f7dc5575c9adb0ef263ad67a268e091496b5247b36219aeed075f45c11c4ce93"
-        )
-        XCTAssertFalse(key.isValidSignature(outOfRange, forUnsafeUncheckedPKCS1v15Payload: digestInfo))
+        let valid = try Self.uncheckedPayloadSignature(Self.uncheckedPayloadDigestInfoSignature)
 
-        // Wrong length.
-        let valid = try Self.uncheckedPayloadSignature(
-            "5c349c16d2661373f1d423d3fd0e1c9a6d592bc02c9b5b34315c795074b0384f" +
-            "861e7f292bc3052d24434e1ef4ffa5319e9f739ffed790a445514fd8390c2662" +
-            "29a5508829115bff4331572de4b6df474faf630d77263536ee449a72bedaea9e" +
-            "ed873637e191f0b56901ed7ad2a0e4a4452d1b89d5c795c456561191d4c5859b" +
-            "fc40a1728424061bbafa4c2670a6a89cc899e0f69ec4b283fb964df343664aa6" +
-            "2a1440e83f27a2941017e877c7e25d8bd3e3bf633e8dd01bc2bb0697c5af24de" +
-            "6b74d2fcf8660afbb0211c62282e1407dc23e299964ad9bd69d081bf2f90ef98" +
-            "331032d80eb78e33689b783f225104d270acb8f6369e49bd1d3df73ab4c11d50"
-        )
+        let outOfRange = try Self.uncheckedPayloadSignature(Self.uncheckedPayloadOutOfRangeSignature)
+        XCTAssertFalse(key.isValidSignature(outOfRange, forUnsafeUncheckedPKCS1v1_5Payload: digestInfo))
+
         let short = _RSA.Signing.RSASignature(rawRepresentation: valid.rawRepresentation.dropFirst())
         let long = _RSA.Signing.RSASignature(rawRepresentation: [0] + valid.rawRepresentation)
-        XCTAssertFalse(key.isValidSignature(short, forUnsafeUncheckedPKCS1v15Payload: digestInfo))
-        XCTAssertFalse(key.isValidSignature(long, forUnsafeUncheckedPKCS1v15Payload: digestInfo))
+        XCTAssertFalse(key.isValidSignature(short, forUnsafeUncheckedPKCS1v1_5Payload: digestInfo))
+        XCTAssertFalse(key.isValidSignature(long, forUnsafeUncheckedPKCS1v1_5Payload: digestInfo))
 
-        // Corrupted signature.
         var corrupted = Array(valid.rawRepresentation)
         corrupted[100] ^= 1
         let bad = _RSA.Signing.RSASignature(rawRepresentation: corrupted)
-        XCTAssertFalse(key.isValidSignature(bad, forUnsafeUncheckedPKCS1v15Payload: digestInfo))
+        XCTAssertFalse(key.isValidSignature(bad, forUnsafeUncheckedPKCS1v1_5Payload: digestInfo))
     }
 
     func testSignatureSerialization() throws {
@@ -1277,19 +1314,29 @@ final class TestRSASigning: XCTestCase {
 
         for test in group.tests {
             let valid: Bool
+            let digestInfo: [UInt8]
 
             let signature = _RSA.Signing.RSASignature(rawRepresentation: test.signatureBytes)
 
             switch group.sha {
             case "SHA-256":
-                valid = derKey.isValidSignature(signature, for: SHA256.hash(data: test.messageBytes), padding: .insecurePKCS1v1_5)
+                let digest = SHA256.hash(data: test.messageBytes)
+                valid = derKey.isValidSignature(signature, for: digest, padding: .insecurePKCS1v1_5)
+                digestInfo = try Array(hexString: "3031300d060960864801650304020105000420") + Array(digest)
             case "SHA-512":
-                valid = derKey.isValidSignature(signature, for: SHA512.hash(data: test.messageBytes), padding: .insecurePKCS1v1_5)
+                let digest = SHA512.hash(data: test.messageBytes)
+                valid = derKey.isValidSignature(signature, for: digest, padding: .insecurePKCS1v1_5)
+                digestInfo = try Array(hexString: "3051300d060960864801650304020305000440") + Array(digest)
             default:
                 preconditionFailure("Unexpected sha: \(group.sha)")
             }
 
             XCTAssertEqual(valid, test.expectedValidity, "test number \(test.tcId) failed, expected \(test.result) but got \(valid)")
+            XCTAssertEqual(
+                derKey.isValidSignature(signature, forUnsafeUncheckedPKCS1v1_5Payload: digestInfo),
+                valid,
+                "test number \(test.tcId)"
+            )
         }
     }
 
