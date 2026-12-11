@@ -37,9 +37,13 @@
 #include "internal.h"
 #include "p256-nistz.h"
 
+
 #if !defined(OPENSSL_NO_ASM) &&                              \
     (defined(OPENSSL_X86_64) || defined(OPENSSL_AARCH64)) && \
     !defined(OPENSSL_SMALL)
+
+BSSL_NAMESPACE_BEGIN
+namespace p256 {
 
 typedef P256_POINT_AFFINE PRECOMP256_ROW[64];
 
@@ -54,7 +58,7 @@ static const BN_ULONG ONE_MONT[P256_LIMBS] = {
 // Precomputed tables for the default generator
 #include "p256-nistz-table.h"
 
-// Recode window to a signed digit, see |ec_GFp_nistp_recode_scalar_bits| in
+// Recode window to a signed digit, see `ec_GFp_nistp_recode_scalar_bits` in
 // util.c for details
 static crypto_word_t booth_recode_w5(crypto_word_t in) {
   crypto_word_t s, d;
@@ -78,8 +82,8 @@ static crypto_word_t booth_recode_w7(crypto_word_t in) {
   return (d << 1) + (s & 1);
 }
 
-// copy_conditional copies |src| to |dst| if |move| is one and leaves it as-is
-// if |move| is zero.
+// copy_conditional copies `src` to `dst` if `move` is one and leaves it as-is
+// if `move` is zero.
 //
 // WARNING: this breaks the usual convention of constant-time functions
 // returning masks.
@@ -212,7 +216,7 @@ static void ecp_nistz256_point_add_affine(P256_POINT *r, const P256_POINT *a,
 }
 #endif  // OPENSSL_X86_64
 
-// ecp_nistz256_from_mont sets |res| to |in|, converted from Montgomery domain
+// ecp_nistz256_from_mont sets `res` to `in`, converted from Montgomery domain
 // by multiplying with 1.
 static void ecp_nistz256_from_mont(BN_ULONG res[P256_LIMBS],
                                    const BN_ULONG in[P256_LIMBS]) {
@@ -220,8 +224,8 @@ static void ecp_nistz256_from_mont(BN_ULONG res[P256_LIMBS],
   ecp_nistz256_mul_mont(res, in, ONE);
 }
 
-// ecp_nistz256_mod_inverse_sqr_mont sets |r| to (|in| * 2^-256)^-2 * 2^256 mod
-// p. That is, |r| is the modular inverse square of |in| for input and output in
+// ecp_nistz256_mod_inverse_sqr_mont sets `r` to (`in` * 2^-256)^-2 * 2^256 mod
+// p. That is, `r` is the modular inverse square of `in` for input and output in
 // the Montgomery domain.
 static void ecp_nistz256_mod_inverse_sqr_mont(BN_ULONG r[P256_LIMBS],
                                               const BN_ULONG in[P256_LIMBS]) {
@@ -229,17 +233,17 @@ static void ecp_nistz256_mod_inverse_sqr_mont(BN_ULONG r[P256_LIMBS],
   // https://briansmith.org/ecc-inversion-addition-chains-01#p256_field_inversion
   BN_ULONG x2[P256_LIMBS], x3[P256_LIMBS], x6[P256_LIMBS], x12[P256_LIMBS],
       x15[P256_LIMBS], x30[P256_LIMBS], x32[P256_LIMBS];
-  ecp_nistz256_sqr_mont(x2, in);      // 2^2 - 2^1
-  ecp_nistz256_mul_mont(x2, x2, in);  // 2^2 - 2^0
+  ecp_nistz256_sqr_mont(x2, in);      // 2² - 2¹
+  ecp_nistz256_mul_mont(x2, x2, in);  // 2² - 2⁰
 
-  ecp_nistz256_sqr_mont(x3, x2);      // 2^3 - 2^1
-  ecp_nistz256_mul_mont(x3, x3, in);  // 2^3 - 2^0
+  ecp_nistz256_sqr_mont(x3, x2);      // 2³ - 2¹
+  ecp_nistz256_mul_mont(x3, x3, in);  // 2³ - 2⁰
 
   ecp_nistz256_sqr_mont(x6, x3);
   for (int i = 1; i < 3; i++) {
     ecp_nistz256_sqr_mont(x6, x6);
-  }                                   // 2^6 - 2^3
-  ecp_nistz256_mul_mont(x6, x6, x3);  // 2^6 - 2^0
+  }                                   // 2⁶ - 2³
+  ecp_nistz256_mul_mont(x6, x6, x3);  // 2⁶ - 2⁰
 
   ecp_nistz256_sqr_mont(x12, x6);
   for (int i = 1; i < 6; i++) {
@@ -293,15 +297,15 @@ static void ecp_nistz256_mod_inverse_sqr_mont(BN_ULONG r[P256_LIMBS],
 static void ecp_nistz256_windowed_mul(const EC_GROUP *group, P256_POINT *r,
                                       const EC_JACOBIAN *p,
                                       const EC_SCALAR *p_scalar) {
-  assert(p != NULL);
-  assert(p_scalar != NULL);
+  assert(p != nullptr);
+  assert(p_scalar != nullptr);
   assert(group->field.N.width == P256_LIMBS);
 
   static const size_t kWindowSize = 5;
   static const crypto_word_t kMask = (1 << (5 /* kWindowSize */ + 1)) - 1;
 
-  // A |P256_POINT| is (3 * 32) = 96 bytes, and the 64-byte alignment should
-  // add no more than 63 bytes of overhead. Thus, |table| should require
+  // A `P256_POINT` is (3 * 32) = 96 bytes, and the 64-byte alignment should
+  // add no more than 63 bytes of overhead. Thus, `table` should require
   // ~1599 ((96 * 16) + 63) bytes of stack space.
   alignas(64) P256_POINT table[16];
   uint8_t p_str[33];
@@ -431,9 +435,9 @@ static void ecp_nistz256_point_mul_base(const EC_GROUP *group, EC_JACOBIAN *r,
   ecp_nistz256_neg(p.Z, t.Y);
   copy_conditional(t.Y, p.Z, wvalue & 1);
 
-  // Convert |t| from affine to Jacobian coordinates. We set Z to zero if |t|
-  // is infinity and |ONE_MONT| otherwise. |t| was computed from the table, so
-  // it is infinity iff |wvalue >> 1| is zero.
+  // Convert `t` from affine to Jacobian coordinates. We set Z to zero if `t`
+  // is infinity and `ONE_MONT` otherwise. `t` was computed from the table, so
+  // it is infinity iff `wvalue >> 1` is zero.
   OPENSSL_memcpy(p.X, t.X, sizeof(p.X));
   OPENSSL_memcpy(p.Y, t.Y, sizeof(p.Y));
   OPENSSL_memset(p.Z, 0, sizeof(p.Z));
@@ -448,7 +452,7 @@ static void ecp_nistz256_point_mul_base(const EC_GROUP *group, EC_JACOBIAN *r,
     ecp_nistz256_neg(neg_Y, t.Y);
     copy_conditional(t.Y, neg_Y, wvalue & 1);
 
-    // Note |ecp_nistz256_point_add_affine| does not work if |p| and |t| are the
+    // Note `ecp_nistz256_point_add_affine` does not work if `p` and `t` are the
     // same non-infinity point.
     ecp_nistz256_point_add_affine(&p, &p, &t);
   }
@@ -464,7 +468,7 @@ static void ecp_nistz256_points_mul_public(const EC_GROUP *group,
                                            const EC_SCALAR *g_scalar,
                                            const EC_JACOBIAN *p_,
                                            const EC_SCALAR *p_scalar) {
-  assert(p_ != NULL && p_scalar != NULL && g_scalar != NULL);
+  assert(p_ != nullptr && p_scalar != nullptr && g_scalar != nullptr);
 
   alignas(32) P256_POINT p;
   uint8_t p_str[33];
@@ -475,9 +479,9 @@ static void ecp_nistz256_points_mul_public(const EC_GROUP *group,
   size_t index = 0;
   size_t wvalue = calc_first_wvalue(&index, p_str);
 
-  // Convert |p| from affine to Jacobian coordinates. We set Z to zero if |p|
-  // is infinity and |ONE_MONT| otherwise. |p| was computed from the table, so
-  // it is infinity iff |wvalue >> 1| is zero.
+  // Convert `p` from affine to Jacobian coordinates. We set Z to zero if `p`
+  // is infinity and `ONE_MONT` otherwise. `p` was computed from the table, so
+  // it is infinity iff `wvalue >> 1` is zero.
   if ((wvalue >> 1) != 0) {
     OPENSSL_memcpy(p.X, &ecp_nistz256_precomputed[0][(wvalue >> 1) - 1].X,
                    sizeof(p.X));
@@ -507,9 +511,9 @@ static void ecp_nistz256_points_mul_public(const EC_GROUP *group,
       ecp_nistz256_neg(t.Y, t.Y);
     }
 
-    // Note |ecp_nistz256_point_add_affine| does not work if |p| and |t| are
+    // Note `ecp_nistz256_point_add_affine` does not work if `p` and `t` are
     // the same non-infinity point, so it is important that we compute the
-    // |g_scalar| term before the |p_scalar| term.
+    // `g_scalar` term before the `p_scalar` term.
     ecp_nistz256_point_add_affine(&p, &p, &t);
   }
 
@@ -536,11 +540,11 @@ static int ecp_nistz256_get_affine(const EC_GROUP *group,
   assert(group->field.N.width == P256_LIMBS);
   ecp_nistz256_mod_inverse_sqr_mont(z_inv2, point->Z.words);
 
-  if (x != NULL) {
+  if (x != nullptr) {
     ecp_nistz256_mul_mont(x->words, z_inv2, point->X.words);
   }
 
-  if (y != NULL) {
+  if (y != nullptr) {
     ecp_nistz256_sqr_mont(z_inv2, z_inv2);                            // z^-4
     ecp_nistz256_mul_mont(y->words, point->Y.words, point->Z.words);  // y * z
     ecp_nistz256_mul_mont(y->words, y->words, z_inv2);  // y * z^-3
@@ -578,7 +582,7 @@ static void ecp_nistz256_dbl(const EC_GROUP *group, EC_JACOBIAN *r,
 
 static void ecp_nistz256_inv0_mod_ord(const EC_GROUP *group, EC_SCALAR *out,
                                       const EC_SCALAR *in) {
-  // table[i] stores a power of |in| corresponding to the matching enum value.
+  // table[i] stores a power of `in` corresponding to the matching enum value.
   enum {
     // The following indices specify the power in binary.
     i_1 = 0,
@@ -639,7 +643,7 @@ static void ecp_nistz256_inv0_mod_ord(const EC_GROUP *group, EC_SCALAR *out,
   ecp_nistz256_ord_sqr_mont(table[i_x32], table[i_x16], 16);
   ecp_nistz256_ord_mul_mont(table[i_x32], table[i_x32], table[i_x16]);
 
-  // Compute |in| raised to the order-2.
+  // Compute `in` raised to the order-2.
   ecp_nistz256_ord_sqr_mont(out->words, table[i_x32], 64);
   ecp_nistz256_ord_mul_mont(out->words, out->words, table[i_x32]);
   static const struct {
@@ -687,8 +691,8 @@ static int ecp_nistz256_cmp_x_coordinate(const EC_GROUP *group,
   assert(group->order.N.width == P256_LIMBS);
   assert(group->field.N.width == P256_LIMBS);
 
-  // We wish to compare X/Z^2 with r. This is equivalent to comparing X with
-  // r*Z^2. Note that X and Z are represented in Montgomery form, while r is
+  // We wish to compare X/Z² with r. This is equivalent to comparing X with
+  // r⋅Z². Note that X and Z are represented in Montgomery form, while r is
   // not.
   BN_ULONG r_Z2[P256_LIMBS], Z2_mont[P256_LIMBS], X[P256_LIMBS];
   ecp_nistz256_mul_mont(Z2_mont, p->Z.words, p->Z.words);
@@ -701,11 +705,11 @@ static int ecp_nistz256_cmp_x_coordinate(const EC_GROUP *group,
 
   // During signing the x coefficient is reduced modulo the group order.
   // Therefore there is a small possibility, less than 1/2^128, that group_order
-  // < p.x < P. in that case we need not only to compare against |r| but also to
+  // < p.x < P. in that case we need not only to compare against `r` but also to
   // compare against r+group_order.
   BN_ULONG carry = bn_add_words(r_Z2, r->words, group->order.N.d, P256_LIMBS);
   if (carry == 0 && bn_less_than_words(r_Z2, group->field.N.d, P256_LIMBS)) {
-    // r + group_order < p, so compare (r + group_order) * Z^2 against X.
+    // r + group_order < p, so compare (r + group_order) ⋅ Z² against X.
     ecp_nistz256_mul_mont(r_Z2, r_Z2, Z2_mont);
     if (OPENSSL_memcmp(r_Z2, X, sizeof(r_Z2)) == 0) {
       return 1;
@@ -715,26 +719,22 @@ static int ecp_nistz256_cmp_x_coordinate(const EC_GROUP *group,
   return 0;
 }
 
+}  // namespace p256
+
 DEFINE_METHOD_FUNCTION(EC_METHOD, EC_GFp_nistz256_method) {
-  out->point_get_affine_coordinates = ecp_nistz256_get_affine;
-  out->add = ecp_nistz256_add;
-  out->dbl = ecp_nistz256_dbl;
-  out->mul = ecp_nistz256_point_mul;
-  out->mul_base = ecp_nistz256_point_mul_base;
-  out->mul_public = ecp_nistz256_points_mul_public;
-  out->felem_mul = ec_GFp_mont_felem_mul;
-  out->felem_sqr = ec_GFp_mont_felem_sqr;
-  out->felem_to_bytes = ec_GFp_mont_felem_to_bytes;
-  out->felem_from_bytes = ec_GFp_mont_felem_from_bytes;
-  out->felem_reduce = ec_GFp_mont_felem_reduce;
-  // TODO(davidben): This should use the specialized field arithmetic
-  // implementation, rather than the generic one.
-  out->felem_exp = ec_GFp_mont_felem_exp;
-  out->scalar_inv0_montgomery = ecp_nistz256_inv0_mod_ord;
+  out->point_get_affine_coordinates = p256::ecp_nistz256_get_affine;
+  out->add = p256::ecp_nistz256_add;
+  out->dbl = p256::ecp_nistz256_dbl;
+  out->mul = p256::ecp_nistz256_point_mul;
+  out->mul_base = p256::ecp_nistz256_point_mul_base;
+  out->mul_public = p256::ecp_nistz256_points_mul_public;
+  out->scalar_inv0_montgomery = p256::ecp_nistz256_inv0_mod_ord;
   out->scalar_to_montgomery_inv_vartime =
-      ecp_nistz256_scalar_to_montgomery_inv_vartime;
-  out->cmp_x_coordinate = ecp_nistz256_cmp_x_coordinate;
+      p256::ecp_nistz256_scalar_to_montgomery_inv_vartime;
+  out->cmp_x_coordinate = p256::ecp_nistz256_cmp_x_coordinate;
 }
+
+BSSL_NAMESPACE_END
 
 #endif /* !defined(OPENSSL_NO_ASM) &&                              \
           (defined(OPENSSL_X86_64) || defined(OPENSSL_AARCH64)) && \

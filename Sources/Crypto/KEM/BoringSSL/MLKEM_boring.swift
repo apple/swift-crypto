@@ -95,7 +95,7 @@ extension MLKEM768 {
                         of: UInt8.self,
                         capacity: MLKEM768.InternalPublicKey.byteCount
                     ) { publicKeyPtr in
-                        CCryptoBoringSSL_MLKEM768_generate_key(
+                        MLKEM768_generate_key(
                             publicKeyPtr.baseAddress,
                             seedPtr.baseAddress,
                             &self.key
@@ -121,7 +121,7 @@ extension MLKEM768 {
 
                 guard
                     self.seed.withUnsafeBytes({ seedPtr in
-                        CCryptoBoringSSL_MLKEM768_private_key_from_seed(
+                        MLKEM768_private_key_from_seed(
                             &self.key,
                             seedPtr.baseAddress,
                             seedPtr.count
@@ -157,7 +157,7 @@ extension MLKEM768 {
                         ? encapsulated.regions.first!
                         : Array(encapsulated)
                     let rc: CInt = bytes.withUnsafeBytes { encapsulatedPtr in
-                        CCryptoBoringSSL_MLKEM768_decap(
+                        MLKEM768_decap(
                             symmetricKeyDataPtr.baseAddress,
                             encapsulatedPtr.baseAddress,
                             encapsulatedPtr.count,
@@ -215,7 +215,7 @@ extension MLKEM768 {
 
             init(privateKeyBacking: InternalPrivateKey.Backing) {
                 self.key = .init()
-                CCryptoBoringSSL_MLKEM768_public_from_private(&self.key, &privateKeyBacking.key)
+                MLKEM768_public_from_private(&self.key, &privateKeyBacking.key)
             }
 
             /// Initialize a ML-KEM-768 public key from a raw representation.
@@ -237,7 +237,7 @@ extension MLKEM768 {
                 try bytes.withUnsafeBytes { rawBuffer in
                     try rawBuffer.withMemoryRebound(to: UInt8.self) { buffer in
                         var cbs = CBS(data: buffer.baseAddress, len: buffer.count)
-                        guard CCryptoBoringSSL_MLKEM768_parse_public_key(&self.key, &cbs) == 1 else {
+                        guard MLKEM768_parse_public_key(&self.key, &cbs) == 1 else {
                             throw CryptoKitError.internalBoringSSLError()
                         }
                     }
@@ -248,10 +248,10 @@ extension MLKEM768 {
             var rawRepresentation: Data {
                 var cbb = CBB()
                 // The following BoringSSL functions can only fail on allocation failure, which we define as impossible.
-                CCryptoBoringSSL_CBB_init(&cbb, MLKEM768.InternalPublicKey.Backing.byteCount)
-                defer { CCryptoBoringSSL_CBB_cleanup(&cbb) }
-                CCryptoBoringSSL_MLKEM768_marshal_public_key(&cbb, &self.key)
-                return Data(bytes: CCryptoBoringSSL_CBB_data(&cbb), count: CCryptoBoringSSL_CBB_len(&cbb))
+                CBB_init(&cbb, MLKEM768.InternalPublicKey.Backing.byteCount)
+                defer { CBB_cleanup(&cbb) }
+                MLKEM768_marshal_public_key(&cbb, &self.key)
+                return Data(bytes: CBB_data(&cbb), count: CBB_len(&cbb))
             }
 
             /// Encapsulate a shared secret.
@@ -266,7 +266,7 @@ extension MLKEM768 {
                         of: UInt8.self,
                         capacity: MLKEM.sharedSecretByteCount
                     ) { secretPtr in
-                        CCryptoBoringSSL_MLKEM768_encap(
+                        MLKEM768_encap(
                             encapsulatedPtr.baseAddress,
                             secretPtr.baseAddress,
                             &self.key
@@ -362,7 +362,7 @@ extension MLKEM1024 {
                         of: UInt8.self,
                         capacity: MLKEM1024.InternalPublicKey.byteCount
                     ) { publicKeyPtr in
-                        CCryptoBoringSSL_MLKEM1024_generate_key(
+                        MLKEM1024_generate_key(
                             publicKeyPtr.baseAddress,
                             seedPtr.baseAddress,
                             &self.key
@@ -388,7 +388,7 @@ extension MLKEM1024 {
 
                 guard
                     self.seed.withUnsafeBytes({ seedPtr in
-                        CCryptoBoringSSL_MLKEM1024_private_key_from_seed(
+                        MLKEM1024_private_key_from_seed(
                             &self.key,
                             seedPtr.baseAddress,
                             seedPtr.count
@@ -424,7 +424,7 @@ extension MLKEM1024 {
                         ? encapsulated.regions.first!
                         : Array(encapsulated)
                     let rc: CInt = bytes.withUnsafeBytes { encapsulatedPtr in
-                        CCryptoBoringSSL_MLKEM1024_decap(
+                        MLKEM1024_decap(
                             symmetricKeyDataPtr.baseAddress,
                             encapsulatedPtr.baseAddress,
                             encapsulatedPtr.count,
@@ -482,7 +482,7 @@ extension MLKEM1024 {
 
             init(privateKeyBacking: InternalPrivateKey.Backing) {
                 self.key = .init()
-                CCryptoBoringSSL_MLKEM1024_public_from_private(&self.key, &privateKeyBacking.key)
+                MLKEM1024_public_from_private(&self.key, &privateKeyBacking.key)
             }
 
             /// Initialize a ML-KEM-1024 public key from a raw representation.
@@ -504,7 +504,7 @@ extension MLKEM1024 {
                 try bytes.withUnsafeBytes { rawBuffer in
                     try rawBuffer.withMemoryRebound(to: UInt8.self) { buffer in
                         var cbs = CBS(data: buffer.baseAddress, len: buffer.count)
-                        guard CCryptoBoringSSL_MLKEM1024_parse_public_key(&self.key, &cbs) == 1 else {
+                        guard MLKEM1024_parse_public_key(&self.key, &cbs) == 1 else {
                             throw CryptoKitError.internalBoringSSLError()
                         }
                     }
@@ -515,10 +515,10 @@ extension MLKEM1024 {
             var rawRepresentation: Data {
                 var cbb = CBB()
                 // The following BoringSSL functions can only fail on allocation failure, which we define as impossible.
-                CCryptoBoringSSL_CBB_init(&cbb, MLKEM1024.InternalPublicKey.Backing.byteCount)
-                defer { CCryptoBoringSSL_CBB_cleanup(&cbb) }
-                CCryptoBoringSSL_MLKEM1024_marshal_public_key(&cbb, &self.key)
-                return Data(bytes: CCryptoBoringSSL_CBB_data(&cbb), count: CCryptoBoringSSL_CBB_len(&cbb))
+                CBB_init(&cbb, MLKEM1024.InternalPublicKey.Backing.byteCount)
+                defer { CBB_cleanup(&cbb) }
+                MLKEM1024_marshal_public_key(&cbb, &self.key)
+                return Data(bytes: CBB_data(&cbb), count: CBB_len(&cbb))
             }
 
             /// Encapsulate a shared secret.
@@ -533,7 +533,7 @@ extension MLKEM1024 {
                         of: UInt8.self,
                         capacity: MLKEM.sharedSecretByteCount
                     ) { secretPtr in
-                        CCryptoBoringSSL_MLKEM1024_encap(
+                        MLKEM1024_encap(
                             encapsulatedPtr.baseAddress,
                             secretPtr.baseAddress,
                             &self.key

@@ -35,6 +35,9 @@
 #include "../../../third_party/fiat/p256_field.c.inc"
 #include "../../../third_party/fiat/p256_point.br.c.inc"
 
+
+using namespace bssl;
+
 // utility functions, handwritten
 
 #if defined(OPENSSL_64_BIT)
@@ -68,9 +71,9 @@ static void fiat_p256_cmovznz(fiat_p256_limb_t out[FIAT_P256_NLIMBS],
 
 static void fiat_p256_from_words(fiat_p256_felem out,
                                  const BN_ULONG in[32 / sizeof(BN_ULONG)]) {
-  // Typically, |BN_ULONG| and |fiat_p256_limb_t| will be the same type, but on
-  // 64-bit platforms without |uint128_t|, they are different. However, on
-  // little-endian systems, |uint64_t[4]| and |uint32_t[8]| have the same
+  // Typically, `BN_ULONG` and `fiat_p256_limb_t` will be the same type, but on
+  // 64-bit platforms without `uint128_t`, they are different. However, on
+  // little-endian systems, `uint64_t[4]` and `uint32_t[8]` have the same
   // layout.
   OPENSSL_memcpy(out, in, 32);
 }
@@ -80,11 +83,11 @@ static void fiat_p256_from_generic(fiat_p256_felem out, const EC_FELEM *in) {
 }
 
 static void fiat_p256_to_generic(EC_FELEM *out, const fiat_p256_felem in) {
-  // See |fiat_p256_from_words|.
+  // See `fiat_p256_from_words`.
   OPENSSL_memcpy(out->words, in, 32);
 }
 
-// fiat_p256_inv_square calculates |out| = |in|^{-2}
+// fiat_p256_inv_square calculates `out` = `in`^{-2}
 //
 // Based on Fermat's Little Theorem:
 //   a^p = a (mod p)
@@ -95,17 +98,17 @@ static void fiat_p256_inv_square(fiat_p256_felem out,
   // This implements the addition chain described in
   // https://briansmith.org/ecc-inversion-addition-chains-01#p256_field_inversion
   fiat_p256_felem x2, x3, x6, x12, x15, x30, x32;
-  fiat_p256_square(x2, in);   // 2^2 - 2^1
-  fiat_p256_mul(x2, x2, in);  // 2^2 - 2^0
+  fiat_p256_square(x2, in);   // 2² - 2¹
+  fiat_p256_mul(x2, x2, in);  // 2² - 2⁰
 
-  fiat_p256_square(x3, x2);   // 2^3 - 2^1
-  fiat_p256_mul(x3, x3, in);  // 2^3 - 2^0
+  fiat_p256_square(x3, x2);   // 2³ - 2¹
+  fiat_p256_mul(x3, x3, in);  // 2³ - 2⁰
 
   fiat_p256_square(x6, x3);
   for (int i = 1; i < 3; i++) {
     fiat_p256_square(x6, x6);
-  }                           // 2^6 - 2^3
-  fiat_p256_mul(x6, x6, x3);  // 2^6 - 2^0
+  }                           // 2⁶ - 2³
+  fiat_p256_mul(x6, x6, x3);  // 2⁶ - 2⁰
 
   fiat_p256_square(x12, x6);
   for (int i = 1; i < 6; i++) {
@@ -167,15 +170,16 @@ static void fiat_p256_point_double(fiat_p256_felem x_out, fiat_p256_felem y_out,
                                    const fiat_p256_felem x_in,
                                    const fiat_p256_felem y_in,
                                    const fiat_p256_felem z_in) {
-  uint8_t out[3*32], in[3*32];
+  fiat_p256_felem out[3], in[3];
   static_assert(sizeof(fiat_p256_felem) == 32);
-  OPENSSL_memcpy(&in[0], x_in, 32);
-  OPENSSL_memcpy(&in[32], y_in, 32);
-  OPENSSL_memcpy(&in[64], z_in, 32);
-  p256_point_double((br_word_t)out, (br_word_t)in);
-  OPENSSL_memcpy(x_out, &out[0], 32);
-  OPENSSL_memcpy(y_out, &out[32], 32);
-  OPENSSL_memcpy(z_out, &out[64], 32);
+  OPENSSL_memcpy(in[0], x_in, 32);
+  OPENSSL_memcpy(in[1], y_in, 32);
+  OPENSSL_memcpy(in[2], z_in, 32);
+  p256_point_double(reinterpret_cast<br_word_t>(out),
+                    reinterpret_cast<br_word_t>(in));
+  OPENSSL_memcpy(x_out, out[0], 32);
+  OPENSSL_memcpy(y_out, out[1], 32);
+  OPENSSL_memcpy(z_out, out[2], 32);
 }
 
 static void fiat_p256_point_add(fiat_p256_felem x3, fiat_p256_felem y3,
@@ -185,24 +189,25 @@ static void fiat_p256_point_add(fiat_p256_felem x3, fiat_p256_felem y3,
                                 const fiat_p256_felem x2,
                                 const fiat_p256_felem y2,
                                 const fiat_p256_felem z2) {
-  uint8_t out[3 * 32], in1[3 * 32], in2[3 * 32];
+  fiat_p256_felem out[3], in1[3], in2[3];
   static_assert(sizeof(fiat_p256_felem) == 32);
-  OPENSSL_memcpy(&in1[0], x1, 32);
-  OPENSSL_memcpy(&in1[32], y1, 32);
-  OPENSSL_memcpy(&in1[64], z1, 32);
-  OPENSSL_memcpy(&in2[0], x2, 32);
-  OPENSSL_memcpy(&in2[32], y2, 32);
-  OPENSSL_memcpy(&in2[64], z2, 32);
-  p256_point_add_vartime_if_doubling((br_word_t)out, (br_word_t)in1,
-                                     (br_word_t)in2);
-  OPENSSL_memcpy(x3, &out[0], 32);
-  OPENSSL_memcpy(y3, &out[32], 32);
-  OPENSSL_memcpy(z3, &out[64], 32);
+  OPENSSL_memcpy(in1[0], x1, 32);
+  OPENSSL_memcpy(in1[1], y1, 32);
+  OPENSSL_memcpy(in1[2], z1, 32);
+  OPENSSL_memcpy(in2[0], x2, 32);
+  OPENSSL_memcpy(in2[1], y2, 32);
+  OPENSSL_memcpy(in2[2], z2, 32);
+  p256_point_add_vartime_if_doubling(reinterpret_cast<br_word_t>(out),
+                                     reinterpret_cast<br_word_t>(in1),
+                                     reinterpret_cast<br_word_t>(in2));
+  OPENSSL_memcpy(x3, out[0], 32);
+  OPENSSL_memcpy(y3, out[1], 32);
+  OPENSSL_memcpy(z3, out[2], 32);
 }
 #include "./p256_table.h"
 
-// fiat_p256_select_point_affine selects the |idx-1|th point from a
-// precomputation table and copies it to out. If |idx| is zero, the output is
+// fiat_p256_select_point_affine selects the `idx-1`th point from a
+// precomputation table and copies it to out. If `idx` is zero, the output is
 // the point at infinity.
 static void fiat_p256_select_point_affine(
     const fiat_p256_limb_t idx, size_t size,
@@ -216,7 +221,7 @@ static void fiat_p256_select_point_affine(
   fiat_p256_cmovznz(out[2], idx, out[2], fiat_p256_one);
 }
 
-// fiat_p256_select_point selects the |idx|th point from a precomputation table
+// fiat_p256_select_point selects the `idx`th point from a precomputation table
 // and copies it to out.
 static void fiat_p256_select_point(const fiat_p256_limb_t idx, size_t size,
                                    const fiat_p256_felem pre_comp[/*size*/][3],
@@ -230,7 +235,7 @@ static void fiat_p256_select_point(const fiat_p256_limb_t idx, size_t size,
   }
 }
 
-// fiat_p256_get_bit returns the |i|th bit in |in|.
+// fiat_p256_get_bit returns the `i`th bit in `in`.
 static crypto_word_t fiat_p256_get_bit(const EC_SCALAR *in, int i) {
   if (i < 0 || i >= 256) {
     return 0;
@@ -247,7 +252,7 @@ static crypto_word_t fiat_p256_get_bit(const EC_SCALAR *in, int i) {
 // OPENSSL EC_METHOD FUNCTIONS
 
 // Takes the Jacobian coordinates (X, Y, Z) of a point and returns (X', Y') =
-// (X/Z^2, Y/Z^3).
+// (X/Z², Y/Z³).
 static int ec_GFp_nistp256_point_get_affine_coordinates(
     const EC_GROUP *group, const EC_JACOBIAN *point, EC_FELEM *x_out,
     EC_FELEM *y_out) {
@@ -261,14 +266,14 @@ static int ec_GFp_nistp256_point_get_affine_coordinates(
   fiat_p256_from_generic(z1, &point->Z);
   fiat_p256_inv_square(z2, z1);
 
-  if (x_out != NULL) {
+  if (x_out != nullptr) {
     fiat_p256_felem x;
     fiat_p256_from_generic(x, &point->X);
     fiat_p256_mul(x, x, z2);
     fiat_p256_to_generic(x_out, x);
   }
 
-  if (y_out != NULL) {
+  if (y_out != nullptr) {
     fiat_p256_felem y;
     fiat_p256_from_generic(y, &point->Y);
     fiat_p256_square(z2, z2);  // z^-4
@@ -332,7 +337,7 @@ static void ec_GFp_nistp256_point_mul(const EC_GROUP *group, EC_JACOBIAN *r,
   // Set nq to the point at infinity.
   fiat_p256_felem nq[3] = {{0}, {0}, {0}}, ftmp, tmp[3];
 
-  // Loop over |scalar| msb-to-lsb, incorporating |p_pre_comp| every 5th round.
+  // Loop over `scalar` msb-to-lsb, incorporating `p_pre_comp` every 5th round.
   int skip = 1;  // Save two point operations in the first round.
   for (size_t i = 255; i < 256; i--) {
     // double
@@ -428,7 +433,7 @@ static void ec_GFp_nistp256_point_mul_public(const EC_GROUP *group,
                                              const EC_JACOBIAN *p,
                                              const EC_SCALAR *p_scalar) {
 #define P256_WSIZE_PUBLIC 4
-  // Precompute multiples of |p|. p_pre_comp[i] is (2*i+1) * |p|.
+  // Precompute multiples of `p`. p_pre_comp[i] is (2*i+1) * `p`.
   fiat_p256_felem p_pre_comp[1 << (P256_WSIZE_PUBLIC - 1)][3];
   fiat_p256_from_generic(p_pre_comp[0][0], &p->X);
   fiat_p256_from_generic(p_pre_comp[0][1], &p->Y);
@@ -442,11 +447,11 @@ static void ec_GFp_nistp256_point_mul_public(const EC_GROUP *group,
                         p_pre_comp[i - 1][2], p2[0], p2[1], p2[2]);
   }
 
-  // Set up the coefficients for |p_scalar|.
+  // Set up the coefficients for `p_scalar`.
   int8_t p_wNAF[257];
   ec_compute_wNAF(group, p_wNAF, p_scalar, 256, P256_WSIZE_PUBLIC);
 
-  // Set |ret| to the point at infinity.
+  // Set `ret` to the point at infinity.
   int skip = 1;  // Save some point operations.
   fiat_p256_felem ret[3] = {{0}, {0}, {0}};
   for (int i = 256; i >= 0; i--) {
@@ -454,7 +459,7 @@ static void ec_GFp_nistp256_point_mul_public(const EC_GROUP *group,
       fiat_p256_point_double(ret[0], ret[1], ret[2], ret[0], ret[1], ret[2]);
     }
 
-    // For the |g_scalar|, we use the precomputed table without the
+    // For the `g_scalar`, we use the precomputed table without the
     // constant-time lookup.
     if (i <= 31) {
       // First, look 32 bits upwards.
@@ -517,8 +522,8 @@ static int ec_GFp_nistp256_cmp_x_coordinate(const EC_GROUP *group,
     return 0;
   }
 
-  // We wish to compare X/Z^2 with r. This is equivalent to comparing X with
-  // r*Z^2. Note that X and Z are represented in Montgomery form, while r is
+  // We wish to compare X/Z² with r. This is equivalent to comparing X with
+  // r⋅Z². Note that X and Z are represented in Montgomery form, while r is
   // not.
   fiat_p256_felem Z2_mont;
   fiat_p256_from_generic(Z2_mont, &p->Z);
@@ -538,7 +543,7 @@ static int ec_GFp_nistp256_cmp_x_coordinate(const EC_GROUP *group,
 
   // During signing the x coefficient is reduced modulo the group order.
   // Therefore there is a small possibility, less than 1/2^128, that group_order
-  // < p.x < P. in that case we need not only to compare against |r| but also to
+  // < p.x < P. in that case we need not only to compare against `r` but also to
   // compare against r+group_order.
   assert(group->field.N.width == group->order.N.width);
   EC_FELEM tmp;
@@ -556,6 +561,8 @@ static int ec_GFp_nistp256_cmp_x_coordinate(const EC_GROUP *group,
   return 0;
 }
 
+BSSL_NAMESPACE_BEGIN
+
 DEFINE_METHOD_FUNCTION(EC_METHOD, EC_GFp_nistp256_method) {
   out->point_get_affine_coordinates =
       ec_GFp_nistp256_point_get_affine_coordinates;
@@ -564,16 +571,10 @@ DEFINE_METHOD_FUNCTION(EC_METHOD, EC_GFp_nistp256_method) {
   out->mul = ec_GFp_nistp256_point_mul;
   out->mul_base = ec_GFp_nistp256_point_mul_base;
   out->mul_public = ec_GFp_nistp256_point_mul_public;
-  out->felem_mul = ec_GFp_mont_felem_mul;
-  out->felem_sqr = ec_GFp_mont_felem_sqr;
-  out->felem_to_bytes = ec_GFp_mont_felem_to_bytes;
-  out->felem_from_bytes = ec_GFp_mont_felem_from_bytes;
-  out->felem_reduce = ec_GFp_mont_felem_reduce;
-  // TODO(davidben): This should use the specialized field arithmetic
-  // implementation, rather than the generic one.
-  out->felem_exp = ec_GFp_mont_felem_exp;
   out->scalar_inv0_montgomery = ec_simple_scalar_inv0_montgomery;
   out->scalar_to_montgomery_inv_vartime =
       ec_simple_scalar_to_montgomery_inv_vartime;
   out->cmp_x_coordinate = ec_GFp_nistp256_cmp_x_coordinate;
 }
+
+BSSL_NAMESPACE_END

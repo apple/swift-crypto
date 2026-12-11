@@ -30,20 +30,20 @@ package final class BoringSSLEllipticCurveGroup: @unchecked Sendable {
 
     @usableFromInline
     package init(_ curve: CurveName) throws {
-        guard let group = CCryptoBoringSSL_EC_GROUP_new_by_curve_name(curve.baseNID) else {
+        guard let group = EC_GROUP_new_by_curve_name(curve.baseNID) else {
             throw CryptoBoringWrapperError.internalBoringSSLError()
         }
 
         self._group = group
 
-        let baseOrder = CCryptoBoringSSL_EC_GROUP_get0_order(self._group)!
+        let baseOrder = EC_GROUP_get0_order(self._group)!
         self.order = try! ArbitraryPrecisionInteger(copying: baseOrder)
 
         self.generator = try EllipticCurvePoint(_generatorOf: self._group)
     }
 
     deinit {
-        CCryptoBoringSSL_EC_GROUP_free(self._group)
+        EC_GROUP_free(self._group)
     }
 }
 
@@ -53,13 +53,13 @@ package final class BoringSSLEllipticCurveGroup: @unchecked Sendable {
 extension BoringSSLEllipticCurveGroup {
     @usableFromInline
     package var coordinateByteCount: Int {
-        (Int(CCryptoBoringSSL_EC_GROUP_get_degree(self._group)) + 7) / 8
+        (Int(EC_GROUP_get_degree(self._group)) + 7) / 8
     }
 
     @usableFromInline
     package func makeUnsafeOwnedECKey() throws -> OpaquePointer {
-        guard let key = CCryptoBoringSSL_EC_KEY_new(),
-            CCryptoBoringSSL_EC_KEY_set_group(key, self._group) == 1
+        guard let key = EC_KEY_new(),
+            EC_KEY_set_group(key, self._group) == 1
         else {
             throw CryptoBoringWrapperError.internalBoringSSLError()
         }
@@ -69,7 +69,7 @@ extension BoringSSLEllipticCurveGroup {
 
     @usableFromInline
     package func makeUnsafeOwnedECPoint() throws -> OpaquePointer {
-        guard let point = CCryptoBoringSSL_EC_POINT_new(self._group) else {
+        guard let point = EC_POINT_new(self._group) else {
             throw CryptoBoringWrapperError.internalBoringSSLError()
         }
 
@@ -94,7 +94,7 @@ extension BoringSSLEllipticCurveGroup {
         let rc = field.withUnsafeMutableBignumPointer { fieldPtr in
             a.withUnsafeMutableBignumPointer { aPtr in
                 b.withUnsafeMutableBignumPointer { bPtr in
-                    CCryptoBoringSSL_EC_GROUP_get_curve_GFp(self._group, fieldPtr, aPtr, bPtr, nil)
+                    EC_GROUP_get_curve_GFp(self._group, fieldPtr, aPtr, bPtr, nil)
                 }
             }
         }
@@ -118,7 +118,7 @@ extension BoringSSLEllipticCurveGroup {
 
     @usableFromInline
     var curveName: CurveName? {
-        switch CCryptoBoringSSL_EC_GROUP_get_curve_name(self._group) {
+        switch EC_GROUP_get_curve_name(self._group) {
         case NID_X9_62_prime256v1:
             return .p256
         case NID_secp384r1:

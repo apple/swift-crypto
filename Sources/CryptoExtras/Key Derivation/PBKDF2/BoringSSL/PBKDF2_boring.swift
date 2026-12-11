@@ -53,7 +53,7 @@ internal struct BoringSSLPBKDF2 {
                 let passwordBytes: ContiguousBytes =
                     password.regions.count == 1 ? password.regions.first! : Array(password)
                 return passwordBytes.withUnsafeBytes { passwordBytes -> Int32 in
-                    CCryptoBoringSSL_PKCS5_PBKDF2_HMAC(
+                    PKCS5_PBKDF2_HMAC(
                         passwordBytes.baseAddress!,
                         passwordBytes.count,
                         saltBytes.baseAddress!,
@@ -80,17 +80,17 @@ extension KDF.Insecure.PBKDF2.HashFunction {
     var digest: OpaquePointer {
         switch self {
         case .insecureMD5:
-            return CCryptoBoringSSL_EVP_md5()
+            return EVP_md5()
         case .insecureSHA1:
-            return CCryptoBoringSSL_EVP_sha1()
+            return EVP_sha1()
         case .insecureSHA224:
-            return CCryptoBoringSSL_EVP_sha224()
+            return EVP_sha224()
         case .sha256:
-            return CCryptoBoringSSL_EVP_sha256()
+            return EVP_sha256()
         case .sha384:
-            return CCryptoBoringSSL_EVP_sha384()
+            return EVP_sha384()
         case .sha512:
-            return CCryptoBoringSSL_EVP_sha512()
+            return EVP_sha512()
         default:
             preconditionFailure("Unsupported hash function: \(self.rawValue)")
         }

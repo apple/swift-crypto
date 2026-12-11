@@ -13,481 +13,399 @@
 // limitations under the License.
 
 #include <ctype.h>
+#include <limits.h>
 #include <string.h>
+
+#include <utility>
 
 #include <CCryptoBoringSSL_asn1.h>
 #include <CCryptoBoringSSL_asn1t.h>
+#include <CCryptoBoringSSL_bytestring.h>
 #include <CCryptoBoringSSL_buf.h>
 #include <CCryptoBoringSSL_err.h>
 #include <CCryptoBoringSSL_mem.h>
 #include <CCryptoBoringSSL_obj.h>
 #include <CCryptoBoringSSL_stack.h>
 #include <CCryptoBoringSSL_x509.h>
-#include <cstdint>
 
 #include "../asn1/internal.h"
+#include "../bytestring/internal.h"
 #include "../internal.h"
+#include "../mem_internal.h"
 #include "internal.h"
 
 
-typedef STACK_OF(X509_NAME_ENTRY) STACK_OF_X509_NAME_ENTRY;
-DEFINE_STACK_OF(STACK_OF_X509_NAME_ENTRY)
+using namespace bssl;
 
-// Maximum length of X509_NAME: much larger than anything we should
-// ever see in practice.
-
+// X509_NAME_MAX is the length of the maximum encoded `X509_NAME` we accept.
 #define X509_NAME_MAX (1024 * 1024)
 
-static int x509_name_encode(X509_NAME *a);
-static int x509_name_canon(X509_NAME *a);
-static int asn1_string_canon(ASN1_STRING *out, ASN1_STRING *in);
-static int i2d_name_canon(STACK_OF(STACK_OF_X509_NAME_ENTRY) *intname,
-                          unsigned char **in);
+namespace {
 
-ASN1_SEQUENCE(X509_NAME_ENTRY) = {
-    ASN1_SIMPLE(X509_NAME_ENTRY, object, ASN1_OBJECT),
-    ASN1_SIMPLE(X509_NAME_ENTRY, value, ASN1_ANY_AS_STRING),
-} ASN1_SEQUENCE_END(X509_NAME_ENTRY)
-
-IMPLEMENT_ASN1_ALLOC_FUNCTIONS(X509_NAME_ENTRY)
-IMPLEMENT_ASN1_DUP_FUNCTION_const(X509_NAME_ENTRY)
-
-// For the "Name" type we need a SEQUENCE OF { SET OF X509_NAME_ENTRY } so
-// declare two template wrappers for this
-
-ASN1_ITEM_TEMPLATE(X509_NAME_ENTRIES) = ASN1_EX_TEMPLATE_TYPE(ASN1_TFLG_SET_OF,
-                                                              0, RDNS,
-                                                              X509_NAME_ENTRY)
-ASN1_ITEM_TEMPLATE_END(X509_NAME_ENTRIES)
-
-ASN1_ITEM_TEMPLATE(X509_NAME_INTERNAL) =
-    ASN1_EX_TEMPLATE_TYPE(ASN1_TFLG_SEQUENCE_OF, 0, Name, X509_NAME_ENTRIES)
-ASN1_ITEM_TEMPLATE_END(X509_NAME_INTERNAL)
-
-// Normally that's where it would end: we'd have two nested STACK structures
-// representing the ASN1. Unfortunately X509_NAME uses a completely different
-// form and caches encodings so we have to process the internal form and
-// convert to the external form.
-//
-// TODO(crbug.com/42290417): Rewrite all this with |CBS| and |CBB|.
-
-static int x509_name_ex_new(ASN1_VALUE **val, const ASN1_ITEM *it) {
-  X509_NAME *ret = NULL;
-  ret = reinterpret_cast<X509_NAME *>(OPENSSL_malloc(sizeof(X509_NAME)));
-  if (!ret) {
-    goto memerr;
+int asn1_marshal_string_canon(CBB *cbb, const ASN1_STRING *in) {
+  int (*decode_func)(CBS *, uint32_t *);
+  int error;
+  switch (in->type) {
+    case V_ASN1_UTF8STRING:
+      decode_func = CBS_get_utf8;
+      error = ASN1_R_INVALID_UTF8STRING;
+      break;
+    case V_ASN1_BMPSTRING:
+      decode_func = CBS_get_ucs2_be;
+      error = ASN1_R_INVALID_BMPSTRING;
+      break;
+    case V_ASN1_UNIVERSALSTRING:
+      decode_func = CBS_get_utf32_be;
+      error = ASN1_R_INVALID_UNIVERSALSTRING;
+      break;
+    case V_ASN1_PRINTABLESTRING:
+    case V_ASN1_T61STRING:
+    case V_ASN1_IA5STRING:
+    case V_ASN1_VISIBLESTRING:
+      decode_func = CBS_get_latin1;
+      error = ERR_R_INTERNAL_ERROR;  // Latin-1 inputs are never invalid.
+      break;
+    default:
+      // Other string types are not canonicalized.
+      return asn1_marshal_any_string(cbb, in);
   }
-  if ((ret->entries = sk_X509_NAME_ENTRY_new_null()) == NULL) {
-    goto memerr;
-  }
-  if ((ret->bytes = BUF_MEM_new()) == NULL) {
-    goto memerr;
-  }
-  ret->canon_enc = NULL;
-  ret->canon_enclen = 0;
-  ret->modified = 1;
-  *val = (ASN1_VALUE *)ret;
-  return 1;
 
-memerr:
-  if (ret) {
-    if (ret->entries) {
-      sk_X509_NAME_ENTRY_free(ret->entries);
+  CBB child;
+  if (!CBB_add_asn1(cbb, &child, CBS_ASN1_UTF8STRING)) {
+    return 0;
+  }
+
+  bool empty = true;
+  bool in_whitespace = false;
+  CBS cbs;
+  CBS_init(&cbs, in->data, in->length);
+  while (CBS_len(&cbs) != 0) {
+    uint32_t c;
+    if (!decode_func(&cbs, &c)) {
+      OPENSSL_PUT_ERROR(ASN1, error);
+      return 0;
     }
-    OPENSSL_free(ret);
-  }
-  return 0;
-}
-
-static void x509_name_ex_free(ASN1_VALUE **pval, const ASN1_ITEM *it) {
-  X509_NAME *a;
-  if (!pval || !*pval) {
-    return;
-  }
-  a = (X509_NAME *)*pval;
-
-  BUF_MEM_free(a->bytes);
-  sk_X509_NAME_ENTRY_pop_free(a->entries, X509_NAME_ENTRY_free);
-  if (a->canon_enc) {
-    OPENSSL_free(a->canon_enc);
-  }
-  OPENSSL_free(a);
-  *pval = NULL;
-}
-
-static void local_sk_X509_NAME_ENTRY_free(STACK_OF(X509_NAME_ENTRY) *ne) {
-  sk_X509_NAME_ENTRY_free(ne);
-}
-
-static void local_sk_X509_NAME_ENTRY_pop_free(STACK_OF(X509_NAME_ENTRY) *ne) {
-  sk_X509_NAME_ENTRY_pop_free(ne, X509_NAME_ENTRY_free);
-}
-
-static int x509_name_ex_parse(ASN1_VALUE **val, CBS *cbs, const ASN1_ITEM *it,
-                              int opt) {
-  if (opt && !CBS_peek_asn1_tag(cbs, CBS_ASN1_SEQUENCE)) {
-    return 1;
+    if (OPENSSL_isspace(c)) {
+      if (empty) {
+        continue;  // Trim leading whitespace.
+      }
+      in_whitespace = true;
+    } else {
+      if (in_whitespace) {
+        // Collapse the previous run of whitespace into one space.
+        if (!CBB_add_u8(&child, ' ')) {
+          return 0;
+        }
+      }
+      in_whitespace = false;
+      // Lowecase ASCII codepoints.
+      if (c <= 0x7f) {
+        c = OPENSSL_tolower(c);
+      }
+      if (!CBB_add_utf8(&child, c)) {
+        return 0;
+      }
+      empty = false;
+    }
   }
 
-  CBS elem;
-  if (!CBS_get_asn1_element(cbs, &elem, CBS_ASN1_SEQUENCE) ||
-      // Bound the size of an X509_NAME we are willing to parse.
-      CBS_len(&elem) > X509_NAME_MAX) {
+  return CBB_flush(cbb);
+}
+
+int x509_parse_name_entry(CBS *cbs, X509_NAME_ENTRY *out) {
+  auto *out_impl = FromOpaque(out);
+  CBS seq;
+  if (!CBS_get_asn1(cbs, &seq, CBS_ASN1_SEQUENCE)) {
     OPENSSL_PUT_ERROR(ASN1, ASN1_R_DECODE_ERROR);
     return 0;
   }
-
-  // TODO(crbug.com/42290417): Rewrite the parser and canonicalization code with
-  // CBS and CBB. For now this calls into the original two-layer d2i code.
-  long len = static_cast<long>(CBS_len(&elem));
-  const unsigned char *p = CBS_data(&elem), *q;
-  STACK_OF(STACK_OF_X509_NAME_ENTRY) *intname = NULL;
-  X509_NAME *nm = NULL;
-  size_t i, j;
-  STACK_OF(X509_NAME_ENTRY) *entries;
-  X509_NAME_ENTRY *entry;
-  q = p;
-
-  // Get internal representation of Name
-  ASN1_VALUE *intname_val = NULL;
-  if (ASN1_item_ex_d2i(&intname_val, &p, len,
-                       ASN1_ITEM_rptr(X509_NAME_INTERNAL), /*tag=*/-1,
-                       /*aclass=*/0, /*opt=*/0) <= 0) {
+  out_impl->object.reset(asn1_parse_object(&seq, /*tag=*/0));
+  if (out_impl->object == nullptr ||                        //
+      !asn1_parse_any_as_string(&seq, out_impl->value.get()) ||  //
+      CBS_len(&seq) != 0) {
+    OPENSSL_PUT_ERROR(ASN1, ASN1_R_DECODE_ERROR);
     return 0;
   }
-  intname = (STACK_OF(STACK_OF_X509_NAME_ENTRY) *)intname_val;
-
-  if (*val) {
-    x509_name_ex_free(val, NULL);
-  }
-  ASN1_VALUE *nm_val = NULL;
-  if (!x509_name_ex_new(&nm_val, NULL)) {
-    goto err;
-  }
-  nm = (X509_NAME *)nm_val;
-  // We've decoded it: now cache encoding
-  if (!BUF_MEM_grow(nm->bytes, p - q)) {
-    goto err;
-  }
-  OPENSSL_memcpy(nm->bytes->data, q, p - q);
-
-  // Convert internal representation to X509_NAME structure
-  for (i = 0; i < sk_STACK_OF_X509_NAME_ENTRY_num(intname); i++) {
-    entries = sk_STACK_OF_X509_NAME_ENTRY_value(intname, i);
-    for (j = 0; j < sk_X509_NAME_ENTRY_num(entries); j++) {
-      entry = sk_X509_NAME_ENTRY_value(entries, j);
-      entry->set = (int)i;
-      if (!sk_X509_NAME_ENTRY_push(nm->entries, entry)) {
-        goto err;
-      }
-      (void)sk_X509_NAME_ENTRY_set(entries, j, NULL);
-    }
-  }
-  if (!x509_name_canon(nm)) {
-    goto err;
-  }
-  sk_STACK_OF_X509_NAME_ENTRY_pop_free(intname, local_sk_X509_NAME_ENTRY_free);
-  nm->modified = 0;
-  *val = (ASN1_VALUE *)nm;
   return 1;
-err:
-  X509_NAME_free(nm);
-  sk_STACK_OF_X509_NAME_ENTRY_pop_free(intname,
-                                       local_sk_X509_NAME_ENTRY_pop_free);
-  OPENSSL_PUT_ERROR(X509, ERR_R_ASN1_LIB);
-  return 0;
 }
 
-static int x509_name_ex_i2d(ASN1_VALUE **val, unsigned char **out,
-                            const ASN1_ITEM *it) {
-  X509_NAME *a = (X509_NAME *)*val;
-  if (a->modified && (!x509_name_encode(a) || !x509_name_canon(a))) {
-    return -1;
+int x509_marshal_name_entry(CBB *cbb, const X509_NAME_ENTRY *entry,
+                            int canonicalize) {
+  auto *entry_impl = FromOpaque(entry);
+  CBB seq;
+  if (!CBB_add_asn1(cbb, &seq, CBS_ASN1_SEQUENCE) ||
+      !asn1_marshal_object(&seq, entry_impl->object.get(), /*tag=*/0)) {
+    return 0;
   }
-  int ret = a->bytes->length;
-  if (out != NULL) {
-    OPENSSL_memcpy(*out, a->bytes->data, ret);
-    *out += ret;
+  int ok = canonicalize
+               ? asn1_marshal_string_canon(&seq, entry_impl->value.get())
+               : asn1_marshal_any_string(&seq, entry_impl->value.get());
+  if (!ok) {
+    return 0;
   }
-  return ret;
+  return CBB_flush(cbb);
 }
 
-static const ASN1_EXTERN_FUNCS x509_name_ff = {
-    x509_name_ex_new, x509_name_ex_free, x509_name_ex_parse, x509_name_ex_i2d};
-IMPLEMENT_EXTERN_ASN1(X509_NAME, x509_name_ff)
-IMPLEMENT_ASN1_FUNCTIONS(X509_NAME)
-IMPLEMENT_ASN1_DUP_FUNCTION(X509_NAME)
+int x509_marshal_name_entry_no_canon(CBB *cbb, const X509_NAME_ENTRY *entry) {
+  return x509_marshal_name_entry(cbb, entry, /*canonicalize=*/0);
+}
 
-static int x509_name_encode(X509_NAME *a) {
-  int len;
-  unsigned char *p;
-  STACK_OF(X509_NAME_ENTRY) *entries = NULL;
-  X509_NAME_ENTRY *entry;
-  int set = -1;
-  size_t i;
-  STACK_OF(STACK_OF_X509_NAME_ENTRY) *intname =
-      sk_STACK_OF_X509_NAME_ENTRY_new_null();
-
-  {
-    if (!intname) {
-      goto err;
-    }
-    for (i = 0; i < sk_X509_NAME_ENTRY_num(a->entries); i++) {
-      entry = sk_X509_NAME_ENTRY_value(a->entries, i);
-      if (entry->set != set) {
-        entries = sk_X509_NAME_ENTRY_new_null();
-        if (!entries) {
-          goto err;
-        }
-        if (!sk_STACK_OF_X509_NAME_ENTRY_push(intname, entries)) {
-          sk_X509_NAME_ENTRY_free(entries);
-          goto err;
-        }
-        set = entry->set;
-      }
-      if (!sk_X509_NAME_ENTRY_push(entries, entry)) {
-        goto err;
-      }
-    }
-    ASN1_VALUE *intname_val = (ASN1_VALUE *)intname;
-    len =
-        ASN1_item_ex_i2d(&intname_val, NULL, ASN1_ITEM_rptr(X509_NAME_INTERNAL),
-                         /*tag=*/-1, /*aclass=*/0);
-    if (len <= 0) {
-      goto err;
-    }
-    if (!BUF_MEM_grow(a->bytes, len)) {
-      goto err;
-    }
-    p = (unsigned char *)a->bytes->data;
-    if (ASN1_item_ex_i2d(&intname_val, &p, ASN1_ITEM_rptr(X509_NAME_INTERNAL),
-                         /*tag=*/-1, /*aclass=*/0) <= 0) {
-      goto err;
-    }
-    sk_STACK_OF_X509_NAME_ENTRY_pop_free(intname,
-                                         local_sk_X509_NAME_ENTRY_free);
-    a->modified = 0;
+int x509_marshal_name_entries(CBB *out, const X509_NAME *name,
+                              int canonicalize) {
+  auto *impl = FromOpaque(name);
+  if (sk_X509_NAME_ENTRY_num(impl->entries.get()) == 0) {
     return 1;
   }
 
-err:
-  sk_STACK_OF_X509_NAME_ENTRY_pop_free(intname, local_sk_X509_NAME_ENTRY_free);
-  return 0;
-}
-
-// This function generates the canonical encoding of the Name structure. In
-// it all strings are converted to UTF8, leading, trailing and multiple
-// spaces collapsed, converted to lower case and the leading SEQUENCE header
-// removed. In future we could also normalize the UTF8 too. By doing this
-// comparison of Name structures can be rapidly perfomed by just using
-// OPENSSL_memcmp() of the canonical encoding. By omitting the leading SEQUENCE
-// name constraints of type dirName can also be checked with a simple
-// OPENSSL_memcmp().
-
-static int x509_name_canon(X509_NAME *a) {
-  unsigned char *p;
-  STACK_OF(STACK_OF_X509_NAME_ENTRY) *intname = NULL;
-  STACK_OF(X509_NAME_ENTRY) *entries = NULL;
-  X509_NAME_ENTRY *entry, *tmpentry = NULL;
-  int set = -1, ret = 0, len;
-  size_t i;
-
-  if (a->canon_enc) {
-    OPENSSL_free(a->canon_enc);
-    a->canon_enc = NULL;
+  // Bootstrap the first RDN.
+  int set = FromOpaque(sk_X509_NAME_ENTRY_value(impl->entries.get(), 0))->set;
+  CBB rdn;
+  if (!CBB_add_asn1(out, &rdn, CBS_ASN1_SET)) {
+    return 0;
   }
-  // Special case: empty X509_NAME => null encoding
-  if (sk_X509_NAME_ENTRY_num(a->entries) == 0) {
-    a->canon_enclen = 0;
-    return 1;
-  }
-  intname = sk_STACK_OF_X509_NAME_ENTRY_new_null();
-  if (!intname) {
-    goto err;
-  }
-  for (i = 0; i < sk_X509_NAME_ENTRY_num(a->entries); i++) {
-    entry = sk_X509_NAME_ENTRY_value(a->entries, i);
-    if (entry->set != set) {
-      entries = sk_X509_NAME_ENTRY_new_null();
-      if (!entries) {
-        goto err;
+
+  for (const X509_NAME_ENTRY *entry : impl->entries.get()) {
+    if (FromOpaque(entry)->set != set) {
+      // Flush the previous RDN and start a new one.
+      if (!CBB_flush_asn1_set_of(&rdn) ||
+          !CBB_add_asn1(out, &rdn, CBS_ASN1_SET)) {
+        return 0;
       }
-      if (!sk_STACK_OF_X509_NAME_ENTRY_push(intname, entries)) {
-        sk_X509_NAME_ENTRY_free(entries);
-        goto err;
-      }
-      set = entry->set;
+      set = FromOpaque(entry)->set;
     }
-    tmpentry = X509_NAME_ENTRY_new();
-    if (tmpentry == NULL) {
-      goto err;
-    }
-    tmpentry->object = OBJ_dup(entry->object);
-    if (!asn1_string_canon(tmpentry->value, entry->value)) {
-      goto err;
-    }
-    if (!sk_X509_NAME_ENTRY_push(entries, tmpentry)) {
-      goto err;
-    }
-    tmpentry = NULL;
-  }
-
-  // Finally generate encoding
-
-  len = i2d_name_canon(intname, NULL);
-  if (len < 0) {
-    goto err;
-  }
-  a->canon_enclen = len;
-
-  p = reinterpret_cast<uint8_t *>(OPENSSL_malloc(a->canon_enclen));
-
-  if (!p) {
-    goto err;
-  }
-
-  a->canon_enc = p;
-
-  i2d_name_canon(intname, &p);
-
-  ret = 1;
-
-err:
-
-  if (tmpentry) {
-    X509_NAME_ENTRY_free(tmpentry);
-  }
-  if (intname) {
-    sk_STACK_OF_X509_NAME_ENTRY_pop_free(intname,
-                                         local_sk_X509_NAME_ENTRY_pop_free);
-  }
-  return ret;
-}
-
-// Bitmap of all the types of string that will be canonicalized.
-
-#define ASN1_MASK_CANON                                            \
-  (B_ASN1_UTF8STRING | B_ASN1_BMPSTRING | B_ASN1_UNIVERSALSTRING | \
-   B_ASN1_PRINTABLESTRING | B_ASN1_T61STRING | B_ASN1_IA5STRING |  \
-   B_ASN1_VISIBLESTRING)
-
-static int asn1_string_canon(ASN1_STRING *out, ASN1_STRING *in) {
-  unsigned char *to, *from;
-  int len, i;
-
-  // If type not in bitmask just copy string across
-  if (!(ASN1_tag2bit(in->type) & ASN1_MASK_CANON)) {
-    if (!ASN1_STRING_copy(out, in)) {
+    if (!x509_marshal_name_entry(&rdn, entry, canonicalize)) {
       return 0;
     }
-    return 1;
   }
 
-  out->type = V_ASN1_UTF8STRING;
-  out->length = ASN1_STRING_to_UTF8(&out->data, in);
-  if (out->length == -1) {
+  return CBB_flush_asn1_set_of(&rdn) && CBB_flush(out);
+}
+
+}  // namespace
+
+bssl::X509NameEntry::X509NameEntry() {
+  object.reset(const_cast<ASN1_OBJECT *>(OBJ_get_undef()));
+}
+
+X509_NAME_ENTRY *X509_NAME_ENTRY_new() { return New<X509NameEntry>(); }
+
+void X509_NAME_ENTRY_free(X509_NAME_ENTRY *entry) { Delete(FromOpaque(entry)); }
+
+BSSL_NAMESPACE_BEGIN
+
+IMPLEMENT_EXTERN_ASN1_PARSE_INTO(X509_NAME_ENTRY, X509_NAME_ENTRY_new,
+                                 X509_NAME_ENTRY_free, CBS_ASN1_SEQUENCE,
+                                 x509_parse_name_entry,
+                                 x509_marshal_name_entry_no_canon)
+
+BSSL_NAMESPACE_END
+
+X509_NAME_ENTRY *X509_NAME_ENTRY_dup(const X509_NAME_ENTRY *entry) {
+  ScopedCBB cbb;
+  if (!CBB_init(cbb.get(), 16) ||
+      !x509_marshal_name_entry(cbb.get(), entry, /*canonicalize=*/0)) {
+    return nullptr;
+  }
+  CBS cbs;
+  CBS_init(&cbs, CBB_data(cbb.get()), CBB_len(cbb.get()));
+  UniquePtr<X509_NAME_ENTRY> copy(X509_NAME_ENTRY_new());
+  if (copy == nullptr || !x509_parse_name_entry(&cbs, copy.get())) {
+    return nullptr;
+  }
+  return copy.release();
+}
+
+bssl::X509Name::~X509Name() { Delete(cache.exchange(nullptr)); }
+
+X509_NAME *X509_NAME_new() { return New<X509Name>(); }
+
+void X509_NAME_free(X509_NAME *name) { Delete(FromOpaque(name)); }
+
+int bssl::x509_parse_name(CBS *cbs, X509_NAME *out) {
+  auto *impl = FromOpaque(out);
+  impl->entries = nullptr;
+  x509_name_invalidate_cache(impl);
+
+  impl->entries.reset(sk_X509_NAME_ENTRY_new_null());
+  if (impl->entries == nullptr) {
     return 0;
   }
-
-  to = out->data;
-  from = to;
-
-  len = out->length;
-
-  // Convert string in place to canonical form.
-
-  // Ignore leading spaces
-  while ((len > 0) && OPENSSL_isspace(*from)) {
-    from++;
-    len--;
+  CBS seq, rdn;
+  if (!CBS_get_asn1(cbs, &seq, CBS_ASN1_SEQUENCE) ||
+      // Bound the size of an X509_NAME we are willing to parse.
+      CBS_len(&seq) > X509_NAME_MAX) {
+    OPENSSL_PUT_ERROR(ASN1, ASN1_R_DECODE_ERROR);
+    return 0;
   }
-
-  to = from + len;
-
-  // Ignore trailing spaces
-  while ((len > 0) && OPENSSL_isspace(to[-1])) {
-    to--;
-    len--;
-  }
-
-  to = out->data;
-
-  i = 0;
-  while (i < len) {
-    // Collapse multiple spaces
-    if (OPENSSL_isspace(*from)) {
-      // Copy one space across
-      *to++ = ' ';
-      // Ignore subsequent spaces. Note: don't need to check len here
-      // because we know the last character is a non-space so we can't
-      // overflow.
-      do {
-        from++;
-        i++;
-      } while (OPENSSL_isspace(*from));
-    } else {
-      *to++ = OPENSSL_tolower(*from);
-      from++;
-      i++;
+  static_assert(X509_NAME_MAX <= INT_MAX, "set may overflow");
+  for (int set = 0; CBS_len(&seq) > 0; set++) {
+    if (!CBS_get_asn1(&seq, &rdn, CBS_ASN1_SET) ||  //
+        CBS_len(&rdn) == 0) {
+      OPENSSL_PUT_ERROR(ASN1, ASN1_R_DECODE_ERROR);
+      return 0;
+    }
+    while (CBS_len(&rdn) != 0) {
+      auto entry = MakeUnique<X509NameEntry>();
+      if (entry == nullptr || !x509_parse_name_entry(&rdn, entry.get())) {
+        return 0;
+      }
+      entry->set = set;
+      if (!PushToStack(impl->entries.get(), std::move(entry))) {
+        return 0;
+      }
     }
   }
 
-  out->length = to - out->data;
+  // While we are single-threaded, also fill in the cached state.
+  return x509_name_get_cache(impl) != nullptr;
+}
 
+const X509NameCache *bssl::x509_name_get_cache(const X509_NAME *name) {
+  auto *impl = FromOpaque(name);
+  const X509NameCache *cache = impl->cache.load();
+  if (cache != nullptr) {
+    return cache;
+  }
+
+  UniquePtr<X509NameCache> new_cache = MakeUnique<X509NameCache>();
+  if (new_cache == nullptr) {
+    return nullptr;
+  }
+  // Cache the DER encoding, including the outer TLV.
+  ScopedCBB cbb;
+  CBB seq;
+  if (!CBB_init(cbb.get(), 16) ||
+      !CBB_add_asn1(cbb.get(), &seq, CBS_ASN1_SEQUENCE) ||
+      !x509_marshal_name_entries(&seq, impl, /*canonicalize=*/0) ||
+      !CBBFinishArray(cbb.get(), &new_cache->der)) {
+    return nullptr;
+  }
+  // Cache the canonicalized form, without the outer TLV.
+  if (!CBB_init(cbb.get(), 16) ||
+      !x509_marshal_name_entries(cbb.get(), impl, /*canonicalize=*/1) ||
+      !CBBFinishArray(cbb.get(), &new_cache->canon)) {
+    return nullptr;
+  }
+
+  X509NameCache *expected = nullptr;
+  if (impl->cache.compare_exchange_strong(expected, new_cache.get())) {
+    // We won the race. `impl` now owns `new_cache`.
+    return new_cache.release();
+  }
+
+  // Some other thread installed a (presumably identical) cache. Release the one
+  // we made and return the winning one.
+  assert(expected != nullptr);
+  return expected;
+}
+
+void bssl::x509_name_invalidate_cache(X509_NAME *name) {
+  auto *impl = FromOpaque(name);
+  Delete(impl->cache.exchange(nullptr));
+}
+
+int bssl::x509_marshal_name(CBB *out, const X509_NAME *in) {
+  const X509NameCache *cache = x509_name_get_cache(in);
+  if (cache == nullptr) {
+    return 0;
+  }
+  return CBB_add_bytes(out, cache->der.data(), cache->der.size());
+}
+
+int bssl::x509_name_copy(X509_NAME *dst, const X509_NAME *src) {
+  const X509NameCache *cache = x509_name_get_cache(src);
+  if (cache == nullptr) {
+    return 0;
+  }
+  // Callers sometimes try to set a name back to itself. We check this after
+  // `x509_name_get_cache` because, if `src` was so broken that it could not be
+  // serialized, we used to return an error. (It's not clear if this codepath is
+  // even possible.)
+  if (dst == src) {
+    return 1;
+  }
+  CBS cbs(cache->der);
+  if (!x509_parse_name(&cbs, dst)) {
+    return 0;
+  }
+  assert(CBS_len(&cbs) == 0);
   return 1;
 }
 
-static int i2d_name_canon(STACK_OF(STACK_OF_X509_NAME_ENTRY) *_intname,
-                          unsigned char **in) {
-  int len, ltmp;
-  size_t i;
-  ASN1_VALUE *v;
-  STACK_OF(ASN1_VALUE) *intname = (STACK_OF(ASN1_VALUE) *)_intname;
-
-  len = 0;
-  for (i = 0; i < sk_ASN1_VALUE_num(intname); i++) {
-    v = sk_ASN1_VALUE_value(intname, i);
-    ltmp = ASN1_item_ex_i2d(&v, in, ASN1_ITEM_rptr(X509_NAME_ENTRIES),
-                            /*tag=*/-1, /*aclass=*/0);
-    if (ltmp < 0) {
-      return ltmp;
-    }
-    len += ltmp;
+X509_NAME *X509_NAME_dup(const X509_NAME *name) {
+  UniquePtr<X509_NAME> copy(X509_NAME_new());
+  if (copy == nullptr || !x509_name_copy(copy.get(), name)) {
+    return nullptr;
   }
+  return copy.release();
+}
+
+X509_NAME *d2i_X509_NAME(X509_NAME **out, const uint8_t **inp, long len) {
+  return D2IFromCBS(out, inp, len, [](CBS *cbs) -> UniquePtr<X509_NAME> {
+    UniquePtr<X509_NAME> name(X509_NAME_new());
+    if (name == nullptr || !x509_parse_name(cbs, name.get())) {
+      return nullptr;
+    }
+    return name;
+  });
+}
+
+int i2d_X509_NAME(const X509_NAME *in, uint8_t **outp) {
+  if (in == nullptr) {
+    OPENSSL_PUT_ERROR(X509, ERR_R_PASSED_NULL_PARAMETER);
+    return -1;
+  }
+  const X509NameCache *cache = x509_name_get_cache(in);
+  if (cache == nullptr) {
+    return -1;
+  }
+  if (cache->der.size() > INT_MAX) {
+    OPENSSL_PUT_ERROR(X509, ERR_R_OVERFLOW);
+    return -1;
+  }
+  int len = static_cast<int>(cache->der.size());
+  if (outp == nullptr) {
+    return len;
+  }
+  if (*outp == nullptr) {
+    *outp = static_cast<uint8_t *>(
+        OPENSSL_memdup(cache->der.data(), cache->der.size()));
+    return *outp != nullptr ? len : -1;
+  }
+  OPENSSL_memcpy(*outp, cache->der.data(), cache->der.size());
+  *outp += cache->der.size();
   return len;
 }
 
-int X509_NAME_set(X509_NAME **xn, X509_NAME *name) {
-  if ((name = X509_NAME_dup(name)) == NULL) {
+IMPLEMENT_EXTERN_ASN1_PARSE_INTO(X509_NAME, X509_NAME_new, X509_NAME_free,
+                                 CBS_ASN1_SEQUENCE, x509_parse_name,
+                                 x509_marshal_name)
+
+int X509_NAME_set(X509_NAME **xn, const X509_NAME *name) {
+  UniquePtr<X509_NAME> copy(X509_NAME_dup(name));
+  if (copy == nullptr) {
     return 0;
   }
   X509_NAME_free(*xn);
-  *xn = name;
+  *xn = copy.release();
   return 1;
 }
 
-int X509_NAME_ENTRY_set(const X509_NAME_ENTRY *ne) { return ne->set; }
+int X509_NAME_ENTRY_set(const X509_NAME_ENTRY *ne) {
+  return FromOpaque(ne)->set;
+}
 
-int X509_NAME_get0_der(X509_NAME *nm, const unsigned char **out_der,
+int X509_NAME_get0_der(const X509_NAME *nm, const unsigned char **out_der,
                        size_t *out_der_len) {
-  // Make sure encoding is valid
-  if (i2d_X509_NAME(nm, NULL) <= 0) {
+  const X509NameCache *cache = x509_name_get_cache(nm);
+  if (cache == nullptr) {
     return 0;
   }
-  if (out_der != NULL) {
-    *out_der = (unsigned char *)nm->bytes->data;
+  if (out_der != nullptr) {
+    *out_der = cache->der.data();
   }
-  if (out_der_len != NULL) {
-    *out_der_len = nm->bytes->length;
+  if (out_der_len != nullptr) {
+    *out_der_len = cache->der.size();
   }
   return 1;
-}
-
-int x509_marshal_name(CBB *out, X509_NAME *in) {
-  int len = i2d_X509_NAME(in, nullptr);
-  if (len <= 0) {
-    return 0;
-  }
-  uint8_t *ptr;
-  return CBB_add_space(out, &ptr, len) && i2d_X509_NAME(in, &ptr) == len;
 }

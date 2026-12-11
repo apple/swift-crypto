@@ -24,11 +24,15 @@
 
 #include "../bytestring/internal.h"
 #include "../internal.h"
+#include "../mem_internal.h"
 #include "internal.h"
 
 
-int asn1_marshal_object(CBB *out, const ASN1_OBJECT *in, CBS_ASN1_TAG tag) {
-  if (in == NULL) {
+using namespace bssl;
+
+int bssl::asn1_marshal_object(CBB *out, const ASN1_OBJECT *in,
+                              CBS_ASN1_TAG tag) {
+  if (in == nullptr) {
     OPENSSL_PUT_ERROR(ASN1, ERR_R_PASSED_NULL_PARAMETER);
     return 0;
   }
@@ -43,7 +47,7 @@ int asn1_marshal_object(CBB *out, const ASN1_OBJECT *in, CBS_ASN1_TAG tag) {
 }
 
 int i2d_ASN1_OBJECT(const ASN1_OBJECT *in, unsigned char **outp) {
-  return bssl::I2DFromCBB(
+  return I2DFromCBB(
       /*initial_capacity=*/static_cast<size_t>(in->length) + 2, outp,
       [&](CBB *cbb) -> bool {
         return asn1_marshal_object(cbb, in, /*tag=*/0);
@@ -64,17 +68,17 @@ static int write_str(BIO *bp, const char *str) {
 }
 
 int i2a_ASN1_OBJECT(BIO *bp, const ASN1_OBJECT *a) {
-  if (a == NULL || a->data == NULL) {
+  if (a == nullptr || a->data == nullptr) {
     return write_str(bp, "NULL");
   }
 
-  char buf[80], *allocated = NULL;
+  char buf[80], *allocated = nullptr;
   const char *str = buf;
   int len = i2t_ASN1_OBJECT(buf, sizeof(buf), a);
   if (len > (int)sizeof(buf) - 1) {
     // The input was truncated. Allocate a buffer that fits.
     allocated = reinterpret_cast<char *>(OPENSSL_malloc(len + 1));
-    if (allocated == NULL) {
+    if (allocated == nullptr) {
       return -1;
     }
     len = i2t_ASN1_OBJECT(allocated, len + 1, a);
@@ -91,7 +95,7 @@ int i2a_ASN1_OBJECT(BIO *bp, const ASN1_OBJECT *a) {
 
 ASN1_OBJECT *d2i_ASN1_OBJECT(ASN1_OBJECT **out, const unsigned char **inp,
                              long len) {
-  return bssl::D2IFromCBS(out, inp, len, [](CBS *cbs) -> ASN1_OBJECT * {
+  return D2IFromCBS(out, inp, len, [](CBS *cbs) -> ASN1_OBJECT * {
     CBS child;
     if (!CBS_get_asn1(cbs, &child, CBS_ASN1_OBJECT)) {
       OPENSSL_PUT_ERROR(ASN1, ASN1_R_DECODE_ERROR);
@@ -104,7 +108,7 @@ ASN1_OBJECT *d2i_ASN1_OBJECT(ASN1_OBJECT **out, const unsigned char **inp,
 
 ASN1_OBJECT *c2i_ASN1_OBJECT(ASN1_OBJECT **out, const unsigned char **inp,
                              long len) {
-  return bssl::D2IFromCBS(out, inp, len, [](CBS *cbs) -> ASN1_OBJECT * {
+  return D2IFromCBS(out, inp, len, [](CBS *cbs) -> ASN1_OBJECT * {
     if (!CBS_is_valid_asn1_oid(cbs)) {
       OPENSSL_PUT_ERROR(ASN1, ASN1_R_INVALID_OBJECT_ENCODING);
       return nullptr;
@@ -113,14 +117,14 @@ ASN1_OBJECT *c2i_ASN1_OBJECT(ASN1_OBJECT **out, const unsigned char **inp,
         ASN1_OBJECT_create(NID_undef, CBS_data(cbs), CBS_len(cbs),
                            /*sn=*/nullptr, /*ln=*/nullptr);
     if (ret != nullptr) {
-      // |c2i_ASN1_OBJECT| consumes its whole input on success.
+      // `c2i_ASN1_OBJECT` consumes its whole input on success.
       BSSL_CHECK(CBS_skip(cbs, CBS_len(cbs)));
     }
     return ret;
   });
 }
 
-ASN1_OBJECT *asn1_parse_object(CBS *cbs, CBS_ASN1_TAG tag) {
+ASN1_OBJECT *bssl::asn1_parse_object(CBS *cbs, CBS_ASN1_TAG tag) {
   tag = tag == 0 ? CBS_ASN1_OBJECT : tag;
   CBS child;
   if (!CBS_get_asn1(cbs, &child, tag)) {
@@ -135,38 +139,36 @@ ASN1_OBJECT *asn1_parse_object(CBS *cbs, CBS_ASN1_TAG tag) {
                             /*sn=*/nullptr, /*ln=*/nullptr);
 }
 
-ASN1_OBJECT *ASN1_OBJECT_new(void) {
-  ASN1_OBJECT *ret;
-
-  ret = (ASN1_OBJECT *)OPENSSL_malloc(sizeof(ASN1_OBJECT));
-  if (ret == NULL) {
-    return NULL;
+ASN1_OBJECT *bssl::ASN1_OBJECT_new() {
+  ASN1_OBJECT *ret = New<ASN1_OBJECT>();
+  if (ret == nullptr) {
+    return nullptr;
   }
   ret->length = 0;
-  ret->data = NULL;
+  ret->data = nullptr;
   ret->nid = 0;
-  ret->sn = NULL;
-  ret->ln = NULL;
+  ret->sn = nullptr;
+  ret->ln = nullptr;
   ret->flags = ASN1_OBJECT_FLAG_DYNAMIC;
   return ret;
 }
 
 void ASN1_OBJECT_free(ASN1_OBJECT *a) {
-  if (a == NULL) {
+  if (a == nullptr) {
     return;
   }
   if (a->flags & ASN1_OBJECT_FLAG_DYNAMIC_STRINGS) {
-    OPENSSL_free((void *)a->sn);
-    OPENSSL_free((void *)a->ln);
-    a->sn = a->ln = NULL;
+    OPENSSL_free(const_cast<char *>(a->sn));
+    OPENSSL_free(const_cast<char *>(a->ln));
+    a->sn = a->ln = nullptr;
   }
   if (a->flags & ASN1_OBJECT_FLAG_DYNAMIC_DATA) {
-    OPENSSL_free((void *)a->data);
-    a->data = NULL;
+    OPENSSL_free(const_cast<uint8_t *>(a->data));
+    a->data = nullptr;
     a->length = 0;
   }
   if (a->flags & ASN1_OBJECT_FLAG_DYNAMIC) {
-    OPENSSL_free(a);
+    Delete(a);
   }
 }
 
@@ -174,7 +176,7 @@ ASN1_OBJECT *ASN1_OBJECT_create(int nid, const unsigned char *data, size_t len,
                                 const char *sn, const char *ln) {
   if (len > INT_MAX) {
     OPENSSL_PUT_ERROR(ASN1, ASN1_R_STRING_TOO_LONG);
-    return NULL;
+    return nullptr;
   }
 
   ASN1_OBJECT o;

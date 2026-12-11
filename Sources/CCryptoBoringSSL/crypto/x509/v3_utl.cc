@@ -18,12 +18,15 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <utility>
+
 #include <CCryptoBoringSSL_bn.h>
 #include <CCryptoBoringSSL_bytestring.h>
 #include <CCryptoBoringSSL_conf.h>
 #include <CCryptoBoringSSL_err.h>
 #include <CCryptoBoringSSL_mem.h>
 #include <CCryptoBoringSSL_obj.h>
+#include <CCryptoBoringSSL_stack.h>
 #include <CCryptoBoringSSL_x509.h>
 
 #include "../conf/internal.h"
@@ -31,38 +34,27 @@
 #include "internal.h"
 
 
-static char *strip_spaces(char *name);
-static int sk_strcmp(const char *const *a, const char *const *b);
-static STACK_OF(OPENSSL_STRING) *get_email(const X509_NAME *name,
-                                           const GENERAL_NAMES *gens);
-static void str_free(OPENSSL_STRING str);
-static int append_ia5(STACK_OF(OPENSSL_STRING) **sk,
-                      const ASN1_IA5STRING *email);
+using namespace bssl;
 
-static int ipv4_from_asc(uint8_t v4[4], const char *in);
-static int ipv6_from_asc(uint8_t v6[16], const char *in);
-static int ipv6_cb(const char *elem, size_t len, void *usr);
-static int ipv6_hex(uint8_t *out, const char *in, size_t inlen);
+namespace {
 
 // Add a CONF_VALUE name value pair to stack
-
-static int x509V3_add_len_value(const char *name, const char *value,
-                                size_t value_len, int omit_value,
-                                STACK_OF(CONF_VALUE) **extlist) {
-  CONF_VALUE *vtmp = NULL;
-  char *tname = NULL, *tvalue = NULL;
-  int extlist_was_null = *extlist == NULL;
+int x509V3_add_len_value(const char *name, const char *value, size_t value_len,
+                         int omit_value, STACK_OF(CONF_VALUE) **extlist) {
+  CONF_VALUE *vtmp = nullptr;
+  char *tname = nullptr, *tvalue = nullptr;
+  int extlist_was_null = *extlist == nullptr;
   if (name && !(tname = OPENSSL_strdup(name))) {
     goto err;
   }
   if (!omit_value) {
-    // |CONF_VALUE| cannot represent strings with NULs.
+    // `CONF_VALUE` cannot represent strings with NULs.
     if (OPENSSL_memchr(value, 0, value_len)) {
       OPENSSL_PUT_ERROR(X509V3, X509V3_R_INVALID_VALUE);
       goto err;
     }
     tvalue = OPENSSL_strndup(value, value_len);
-    if (tvalue == NULL) {
+    if (tvalue == nullptr) {
       goto err;
     }
   }
@@ -72,7 +64,7 @@ static int x509V3_add_len_value(const char *name, const char *value,
   if (!*extlist && !(*extlist = sk_CONF_VALUE_new_null())) {
     goto err;
   }
-  vtmp->section = NULL;
+  vtmp->section = nullptr;
   vtmp->name = tname;
   vtmp->value = tvalue;
   if (!sk_CONF_VALUE_push(*extlist, vtmp)) {
@@ -82,7 +74,7 @@ static int x509V3_add_len_value(const char *name, const char *value,
 err:
   if (extlist_was_null) {
     sk_CONF_VALUE_free(*extlist);
-    *extlist = NULL;
+    *extlist = nullptr;
   }
   OPENSSL_free(vtmp);
   OPENSSL_free(tname);
@@ -90,39 +82,7 @@ err:
   return 0;
 }
 
-int X509V3_add_value(const char *name, const char *value,
-                     STACK_OF(CONF_VALUE) **extlist) {
-  return x509V3_add_len_value(name, value, value != NULL ? strlen(value) : 0,
-                              /*omit_value=*/value == NULL, extlist);
-}
-
-int x509V3_add_value_asn1_string(const char *name, const ASN1_STRING *value,
-                                 STACK_OF(CONF_VALUE) **extlist) {
-  return x509V3_add_len_value(name, (const char *)value->data, value->length,
-                              /*omit_value=*/0, extlist);
-}
-
-// Free function for STACK_OF(CONF_VALUE)
-
-void X509V3_conf_free(CONF_VALUE *conf) {
-  if (!conf) {
-    return;
-  }
-  OPENSSL_free(conf->name);
-  OPENSSL_free(conf->value);
-  OPENSSL_free(conf->section);
-  OPENSSL_free(conf);
-}
-
-int X509V3_add_value_bool(const char *name, int asn1_bool,
-                          STACK_OF(CONF_VALUE) **extlist) {
-  if (asn1_bool) {
-    return X509V3_add_value(name, "TRUE", extlist);
-  }
-  return X509V3_add_value(name, "FALSE", extlist);
-}
-
-static char *bignum_to_string(const BIGNUM *bn) {
+char *bignum_to_string(const BIGNUM *bn) {
   char *tmp, *ret;
 
   // Display large numbers in hex and small numbers in decimal. Converting to
@@ -133,8 +93,8 @@ static char *bignum_to_string(const BIGNUM *bn) {
   }
 
   tmp = BN_bn2hex(bn);
-  if (tmp == NULL) {
-    return NULL;
+  if (tmp == nullptr) {
+    return nullptr;
   }
 
   // Prepend "0x", but place it after the "-" if negative.
@@ -146,250 +106,8 @@ static char *bignum_to_string(const BIGNUM *bn) {
   return ret;
 }
 
-char *i2s_ASN1_ENUMERATED(const X509V3_EXT_METHOD *method,
-                          const ASN1_ENUMERATED *a) {
-  BIGNUM *bntmp = NULL;
-  char *strtmp = NULL;
-  if (!a) {
-    return NULL;
-  }
-  if (!(bntmp = ASN1_ENUMERATED_to_BN(a, NULL)) ||
-      !(strtmp = bignum_to_string(bntmp))) {
-  }
-  BN_free(bntmp);
-  return strtmp;
-}
-
-char *i2s_ASN1_INTEGER(const X509V3_EXT_METHOD *method, const ASN1_INTEGER *a) {
-  BIGNUM *bntmp = NULL;
-  char *strtmp = NULL;
-  if (!a) {
-    return NULL;
-  }
-  if (!(bntmp = ASN1_INTEGER_to_BN(a, NULL)) ||
-      !(strtmp = bignum_to_string(bntmp))) {
-  }
-  BN_free(bntmp);
-  return strtmp;
-}
-
-ASN1_INTEGER *s2i_ASN1_INTEGER(const X509V3_EXT_METHOD *method,
-                               const char *value) {
-  BIGNUM *bn = NULL;
-  ASN1_INTEGER *aint;
-  int isneg, ishex;
-  int ret;
-  if (!value) {
-    OPENSSL_PUT_ERROR(X509V3, X509V3_R_INVALID_NULL_VALUE);
-    return 0;
-  }
-  bn = BN_new();
-  if (value[0] == '-') {
-    value++;
-    isneg = 1;
-  } else {
-    isneg = 0;
-  }
-
-  if (value[0] == '0' && ((value[1] == 'x') || (value[1] == 'X'))) {
-    value += 2;
-    ishex = 1;
-  } else {
-    ishex = 0;
-  }
-
-  if (ishex) {
-    ret = BN_hex2bn(&bn, value);
-  } else {
-    // Decoding from decimal scales quadratically in the input length. Bound the
-    // largest decimal input we accept in the config parser. 8,192 decimal
-    // digits allows values up to 27,213 bits. Ths exceeds the largest RSA, DSA,
-    // or DH modulus we support, and those are not usefully represented in
-    // decimal.
-    if (strlen(value) > 8192) {
-      BN_free(bn);
-      OPENSSL_PUT_ERROR(X509V3, X509V3_R_INVALID_NUMBER);
-      return 0;
-    }
-    ret = BN_dec2bn(&bn, value);
-  }
-
-  if (!ret || value[ret]) {
-    BN_free(bn);
-    OPENSSL_PUT_ERROR(X509V3, X509V3_R_BN_DEC2BN_ERROR);
-    return 0;
-  }
-
-  if (isneg && BN_is_zero(bn)) {
-    isneg = 0;
-  }
-
-  aint = BN_to_ASN1_INTEGER(bn, NULL);
-  BN_free(bn);
-  if (!aint) {
-    OPENSSL_PUT_ERROR(X509V3, X509V3_R_BN_TO_ASN1_INTEGER_ERROR);
-    return 0;
-  }
-  if (isneg) {
-    aint->type |= V_ASN1_NEG;
-  }
-  return aint;
-}
-
-int X509V3_add_value_int(const char *name, const ASN1_INTEGER *aint,
-                         STACK_OF(CONF_VALUE) **extlist) {
-  char *strtmp;
-  int ret;
-  if (!aint) {
-    return 1;
-  }
-  if (!(strtmp = i2s_ASN1_INTEGER(NULL, aint))) {
-    return 0;
-  }
-  ret = X509V3_add_value(name, strtmp, extlist);
-  OPENSSL_free(strtmp);
-  return ret;
-}
-
-int X509V3_bool_from_string(const char *str, ASN1_BOOLEAN *out_bool) {
-  if (!strcmp(str, "TRUE") || !strcmp(str, "true") || !strcmp(str, "Y") ||
-      !strcmp(str, "y") || !strcmp(str, "YES") || !strcmp(str, "yes")) {
-    *out_bool = ASN1_BOOLEAN_TRUE;
-    return 1;
-  }
-  if (!strcmp(str, "FALSE") || !strcmp(str, "false") || !strcmp(str, "N") ||
-      !strcmp(str, "n") || !strcmp(str, "NO") || !strcmp(str, "no")) {
-    *out_bool = ASN1_BOOLEAN_FALSE;
-    return 1;
-  }
-  OPENSSL_PUT_ERROR(X509V3, X509V3_R_INVALID_BOOLEAN_STRING);
-  return 0;
-}
-
-int X509V3_get_value_bool(const CONF_VALUE *value, ASN1_BOOLEAN *out_bool) {
-  const char *btmp = value->value;
-  if (btmp == NULL) {
-    OPENSSL_PUT_ERROR(X509V3, X509V3_R_INVALID_BOOLEAN_STRING);
-    goto err;
-  }
-  if (!X509V3_bool_from_string(btmp, out_bool)) {
-    goto err;
-  }
-  return 1;
-
-err:
-  X509V3_conf_err(value);
-  return 0;
-}
-
-int X509V3_get_value_int(const CONF_VALUE *value, ASN1_INTEGER **aint) {
-  ASN1_INTEGER *itmp;
-  if (!(itmp = s2i_ASN1_INTEGER(NULL, value->value))) {
-    X509V3_conf_err(value);
-    return 0;
-  }
-  ASN1_INTEGER_free(*aint);
-  *aint = itmp;
-  return 1;
-}
-
-#define HDR_NAME 1
-#define HDR_VALUE 2
-
-// #define DEBUG
-
-STACK_OF(CONF_VALUE) *X509V3_parse_list(const char *line) {
-  char *p, *q, c;
-  char *ntmp, *vtmp;
-  STACK_OF(CONF_VALUE) *values = NULL;
-  char *linebuf;
-  int state;
-  // We are going to modify the line so copy it first
-  linebuf = OPENSSL_strdup(line);
-  if (linebuf == NULL) {
-    goto err;
-  }
-  state = HDR_NAME;
-  ntmp = NULL;
-  // Go through all characters
-  for (p = linebuf, q = linebuf; (c = *p) && (c != '\r') && (c != '\n'); p++) {
-    switch (state) {
-      case HDR_NAME:
-        if (c == ':') {
-          state = HDR_VALUE;
-          *p = 0;
-          ntmp = strip_spaces(q);
-          if (!ntmp) {
-            OPENSSL_PUT_ERROR(X509V3, X509V3_R_INVALID_NULL_NAME);
-            goto err;
-          }
-          q = p + 1;
-        } else if (c == ',') {
-          *p = 0;
-          ntmp = strip_spaces(q);
-          q = p + 1;
-#if 0
-                printf("%s\n", ntmp);
-#endif
-          if (!ntmp) {
-            OPENSSL_PUT_ERROR(X509V3, X509V3_R_INVALID_NULL_NAME);
-            goto err;
-          }
-          X509V3_add_value(ntmp, NULL, &values);
-        }
-        break;
-
-      case HDR_VALUE:
-        if (c == ',') {
-          state = HDR_NAME;
-          *p = 0;
-          vtmp = strip_spaces(q);
-#if 0
-                printf("%s\n", ntmp);
-#endif
-          if (!vtmp) {
-            OPENSSL_PUT_ERROR(X509V3, X509V3_R_INVALID_NULL_VALUE);
-            goto err;
-          }
-          X509V3_add_value(ntmp, vtmp, &values);
-          ntmp = NULL;
-          q = p + 1;
-        }
-    }
-  }
-
-  if (state == HDR_VALUE) {
-    vtmp = strip_spaces(q);
-#if 0
-        printf("%s=%s\n", ntmp, vtmp);
-#endif
-    if (!vtmp) {
-      OPENSSL_PUT_ERROR(X509V3, X509V3_R_INVALID_NULL_VALUE);
-      goto err;
-    }
-    X509V3_add_value(ntmp, vtmp, &values);
-  } else {
-    ntmp = strip_spaces(q);
-#if 0
-        printf("%s\n", ntmp);
-#endif
-    if (!ntmp) {
-      OPENSSL_PUT_ERROR(X509V3, X509V3_R_INVALID_NULL_NAME);
-      goto err;
-    }
-    X509V3_add_value(ntmp, NULL, &values);
-  }
-  OPENSSL_free(linebuf);
-  return values;
-
-err:
-  OPENSSL_free(linebuf);
-  sk_CONF_VALUE_pop_free(values, X509V3_conf_free);
-  return NULL;
-}
-
 // Delete leading and trailing spaces from a string
-static char *strip_spaces(char *name) {
+char *strip_spaces(char *name) {
   char *p, *q;
   // Skip over leading spaces
   p = name;
@@ -397,7 +115,7 @@ static char *strip_spaces(char *name) {
     p++;
   }
   if (!*p) {
-    return NULL;
+    return nullptr;
   }
   q = p + strlen(p) - 1;
   while ((q != p) && OPENSSL_isspace((unsigned char)*q)) {
@@ -407,228 +125,66 @@ static char *strip_spaces(char *name) {
     q[1] = 0;
   }
   if (!*p) {
-    return NULL;
+    return nullptr;
   }
   return p;
 }
 
-// hex string utilities
-
-char *x509v3_bytes_to_hex(const uint8_t *in, size_t len) {
-  CBB cbb;
-  if (!CBB_init(&cbb, len * 3 + 1)) {
-    goto err;
-  }
-  for (size_t i = 0; i < len; i++) {
-    static const char hex[] = "0123456789ABCDEF";
-    if ((i > 0 && !CBB_add_u8(&cbb, ':')) ||
-        !CBB_add_u8(&cbb, hex[in[i] >> 4]) ||
-        !CBB_add_u8(&cbb, hex[in[i] & 0xf])) {
-      goto err;
-    }
-  }
-  uint8_t *ret;
-  size_t unused_len;
-  if (!CBB_add_u8(&cbb, 0) || !CBB_finish(&cbb, &ret, &unused_len)) {
-    goto err;
-  }
-
-  return (char *)ret;
-
-err:
-  CBB_cleanup(&cbb);
-  return NULL;
-}
-
-unsigned char *x509v3_hex_to_bytes(const char *str, size_t *len) {
-  unsigned char *hexbuf, *q;
-  unsigned char ch, cl, *p;
-  uint8_t high, low;
-  if (!str) {
-    OPENSSL_PUT_ERROR(X509V3, X509V3_R_INVALID_NULL_ARGUMENT);
-    return NULL;
-  }
-  if (!(hexbuf =
-            reinterpret_cast<uint8_t *>(OPENSSL_malloc(strlen(str) >> 1)))) {
-    goto err;
-  }
-  for (p = (unsigned char *)str, q = hexbuf; *p;) {
-    ch = *p++;
-    if (ch == ':') {
-      continue;
-    }
-    cl = *p++;
-    if (!cl) {
-      OPENSSL_PUT_ERROR(X509V3, X509V3_R_ODD_NUMBER_OF_DIGITS);
-      OPENSSL_free(hexbuf);
-      return NULL;
-    }
-    if (!OPENSSL_fromxdigit(&high, ch)) {
-      goto badhex;
-    }
-    if (!OPENSSL_fromxdigit(&low, cl)) {
-      goto badhex;
-    }
-    *q++ = (high << 4) | low;
-  }
-
-  if (len) {
-    *len = q - hexbuf;
-  }
-
-  return hexbuf;
-
-err:
-  OPENSSL_free(hexbuf);
-  return NULL;
-
-badhex:
-  OPENSSL_free(hexbuf);
-  OPENSSL_PUT_ERROR(X509V3, X509V3_R_ILLEGAL_HEX_DIGIT);
-  return NULL;
-}
-
-int x509v3_conf_name_matches(const char *name, const char *cmp) {
-  // |name| must begin with |cmp|.
-  size_t len = strlen(cmp);
-  if (strncmp(name, cmp, len) != 0) {
-    return 0;
-  }
-  // |name| must either be equal to |cmp| or begin with |cmp|, followed by '.'.
-  return name[len] == '\0' || name[len] == '.';
-}
-
-static int sk_strcmp(const char *const *a, const char *const *b) {
+int sk_strcmp(const char *const *a, const char *const *b) {
   return strcmp(*a, *b);
 }
 
-STACK_OF(OPENSSL_STRING) *X509_get1_email(const X509 *x) {
-  GENERAL_NAMES *gens;
-  STACK_OF(OPENSSL_STRING) *ret;
+void str_free(OPENSSL_STRING str) { OPENSSL_free(str); }
 
-  gens = reinterpret_cast<GENERAL_NAMES *>(
-      X509_get_ext_d2i(x, NID_subject_alt_name, NULL, NULL));
-  ret = get_email(X509_get_subject_name(x), gens);
-  sk_GENERAL_NAME_pop_free(gens, GENERAL_NAME_free);
-  return ret;
-}
-
-STACK_OF(OPENSSL_STRING) *X509_get1_ocsp(const X509 *x) {
-  AUTHORITY_INFO_ACCESS *info;
-  STACK_OF(OPENSSL_STRING) *ret = NULL;
-  size_t i;
-
-  info = reinterpret_cast<AUTHORITY_INFO_ACCESS *>(
-      X509_get_ext_d2i(x, NID_info_access, NULL, NULL));
-  if (!info) {
-    return NULL;
+int append_ia5(UniquePtr<STACK_OF(OPENSSL_STRING)> *sk,
+               const ASN1_IA5STRING *email) {
+  // First some sanity checks
+  if (email->type != V_ASN1_IA5STRING) {
+    return 1;
   }
-  for (i = 0; i < sk_ACCESS_DESCRIPTION_num(info); i++) {
-    ACCESS_DESCRIPTION *ad = sk_ACCESS_DESCRIPTION_value(info, i);
-    if (OBJ_obj2nid(ad->method) == NID_ad_OCSP) {
-      if (ad->location->type == GEN_URI) {
-        if (!append_ia5(&ret, ad->location->d.uniformResourceIdentifier)) {
-          break;
-        }
-      }
-    }
+  if (email->data == nullptr || email->length == 0) {
+    return 1;
   }
-  AUTHORITY_INFO_ACCESS_free(info);
-  return ret;
+  // `OPENSSL_STRING` cannot represent strings with embedded NULs. Do not
+  // report them as outputs.
+  if (OPENSSL_memchr(email->data, 0, email->length) != nullptr) {
+    return 1;
+  }
+
+  if (!*sk) {
+    sk->reset(sk_OPENSSL_STRING_new(sk_strcmp));
+  }
+  if (!*sk) {
+    return 0;
+  }
+
+  UniquePtr<char> emtmp(
+      OPENSSL_strndup((const char *)email->data, email->length));
+  if (emtmp == nullptr || !PushToStack(sk->get(), std::move(emtmp))) {
+    return 0;
+  }
+  return 1;
 }
 
-STACK_OF(OPENSSL_STRING) *X509_REQ_get1_email(const X509_REQ *x) {
-  GENERAL_NAMES *gens;
-  STACK_OF(X509_EXTENSION) *exts;
-  STACK_OF(OPENSSL_STRING) *ret;
-
-  exts = X509_REQ_get_extensions(x);
-  gens = reinterpret_cast<GENERAL_NAMES *>(
-      X509V3_get_d2i(exts, NID_subject_alt_name, NULL, NULL));
-  ret = get_email(X509_REQ_get_subject_name(x), gens);
-  sk_GENERAL_NAME_pop_free(gens, GENERAL_NAME_free);
-  sk_X509_EXTENSION_pop_free(exts, X509_EXTENSION_free);
-  return ret;
-}
-
-static STACK_OF(OPENSSL_STRING) *get_email(const X509_NAME *name,
-                                           const GENERAL_NAMES *gens) {
-  STACK_OF(OPENSSL_STRING) *ret = NULL;
-  // Now add any email address(es) to STACK
+UniquePtr<STACK_OF(OPENSSL_STRING)> get_email(const X509_NAME *name,
+                                              const GENERAL_NAMES *gens) {
+  UniquePtr<STACK_OF(OPENSSL_STRING)> ret;
   int i = -1;
-  // First supplied X509_NAME
   while ((i = X509_NAME_get_index_by_NID(name, NID_pkcs9_emailAddress, i)) >=
          0) {
     const X509_NAME_ENTRY *ne = X509_NAME_get_entry(name, i);
     const ASN1_IA5STRING *email = X509_NAME_ENTRY_get_data(ne);
     if (!append_ia5(&ret, email)) {
-      return NULL;
+      return nullptr;
     }
   }
-  for (size_t j = 0; j < sk_GENERAL_NAME_num(gens); j++) {
-    const GENERAL_NAME *gen = sk_GENERAL_NAME_value(gens, j);
-    if (gen->type != GEN_EMAIL) {
-      continue;
-    }
-    if (!append_ia5(&ret, gen->d.ia5)) {
-      return NULL;
+  for (const GENERAL_NAME *gen : gens) {
+    if (gen->type == GEN_EMAIL && !append_ia5(&ret, gen->d.ia5)) {
+      return nullptr;
     }
   }
+  sk_OPENSSL_STRING_sort_and_dedup(ret.get(), str_free);
   return ret;
-}
-
-static void str_free(OPENSSL_STRING str) { OPENSSL_free(str); }
-
-static int append_ia5(STACK_OF(OPENSSL_STRING) **sk,
-                      const ASN1_IA5STRING *email) {
-  // First some sanity checks
-  if (email->type != V_ASN1_IA5STRING) {
-    return 1;
-  }
-  if (email->data == NULL || email->length == 0) {
-    return 1;
-  }
-  // |OPENSSL_STRING| cannot represent strings with embedded NULs. Do not
-  // report them as outputs.
-  if (OPENSSL_memchr(email->data, 0, email->length) != NULL) {
-    return 1;
-  }
-
-  char *emtmp = NULL;
-  if (!*sk) {
-    *sk = sk_OPENSSL_STRING_new(sk_strcmp);
-  }
-  if (!*sk) {
-    goto err;
-  }
-
-  emtmp = OPENSSL_strndup((char *)email->data, email->length);
-  if (emtmp == NULL) {
-    goto err;
-  }
-
-  // Don't add duplicates
-  sk_OPENSSL_STRING_sort(*sk);
-  if (sk_OPENSSL_STRING_find(*sk, NULL, emtmp)) {
-    OPENSSL_free(emtmp);
-    return 1;
-  }
-  if (!sk_OPENSSL_STRING_push(*sk, emtmp)) {
-    goto err;
-  }
-  return 1;
-
-err:
-  // TODO(davidben): Fix the error-handling in this file. It currently relies
-  // on |append_ia5| leaving |*sk| at NULL on error.
-  OPENSSL_free(emtmp);
-  X509_email_free(*sk);
-  *sk = NULL;
-  return 0;
-}
-
-void X509_email_free(STACK_OF(OPENSSL_STRING) *sk) {
-  sk_OPENSSL_STRING_pop_free(sk, str_free);
 }
 
 typedef int (*equal_fn)(const unsigned char *pattern, size_t pattern_len,
@@ -636,9 +192,9 @@ typedef int (*equal_fn)(const unsigned char *pattern, size_t pattern_len,
                         unsigned int flags);
 
 // Compare while ASCII ignoring case.
-static int equal_nocase(const unsigned char *pattern, size_t pattern_len,
-                        const unsigned char *subject, size_t subject_len,
-                        unsigned int flags) {
+int equal_nocase(const unsigned char *pattern, size_t pattern_len,
+                 const unsigned char *subject, size_t subject_len,
+                 unsigned int flags) {
   if (pattern_len != subject_len) {
     return 0;
   }
@@ -662,9 +218,9 @@ static int equal_nocase(const unsigned char *pattern, size_t pattern_len,
 }
 
 // Compare using OPENSSL_memcmp.
-static int equal_case(const unsigned char *pattern, size_t pattern_len,
-                      const unsigned char *subject, size_t subject_len,
-                      unsigned int flags) {
+int equal_case(const unsigned char *pattern, size_t pattern_len,
+               const unsigned char *subject, size_t subject_len,
+               unsigned int flags) {
   if (pattern_len != subject_len) {
     return 0;
   }
@@ -673,9 +229,8 @@ static int equal_case(const unsigned char *pattern, size_t pattern_len,
 
 // RFC 5280, section 7.5, requires that only the domain is compared in a
 // case-insensitive manner.
-static int equal_email(const unsigned char *a, size_t a_len,
-                       const unsigned char *b, size_t b_len,
-                       unsigned int unused_flags) {
+int equal_email(const unsigned char *a, size_t a_len, const unsigned char *b,
+                size_t b_len, unsigned int unused_flags) {
   size_t i = a_len;
   if (a_len != b_len) {
     return 0;
@@ -700,10 +255,10 @@ static int equal_email(const unsigned char *a, size_t a_len,
 
 // Compare the prefix and suffix with the subject, and check that the
 // characters in-between are valid.
-static int wildcard_match(const unsigned char *prefix, size_t prefix_len,
-                          const unsigned char *suffix, size_t suffix_len,
-                          const unsigned char *subject, size_t subject_len,
-                          unsigned int flags) {
+int wildcard_match(const unsigned char *prefix, size_t prefix_len,
+                   const unsigned char *suffix, size_t suffix_len,
+                   const unsigned char *subject, size_t subject_len,
+                   unsigned int flags) {
   const unsigned char *wildcard_start;
   const unsigned char *wildcard_end;
   const unsigned char *p;
@@ -752,9 +307,9 @@ static int wildcard_match(const unsigned char *prefix, size_t prefix_len,
 #define LABEL_HYPHEN (1 << 2)
 #define LABEL_IDNA (1 << 3)
 
-static const unsigned char *valid_star(const unsigned char *p, size_t len,
-                                       unsigned int flags) {
-  const unsigned char *star = 0;
+const unsigned char *valid_star(const unsigned char *p, size_t len,
+                                unsigned int flags) {
+  const unsigned char *star = nullptr;
   size_t i;
   int state = LABEL_START;
   int dots = 0;
@@ -767,12 +322,12 @@ static const unsigned char *valid_star(const unsigned char *p, size_t len,
       // At most one wildcard per pattern.
       // No wildcards in IDNA labels.
       // No wildcards after the first label.
-      if (star != NULL || (state & LABEL_IDNA) != 0 || dots) {
-        return NULL;
+      if (star != nullptr || (state & LABEL_IDNA) != 0 || dots) {
+        return nullptr;
       }
       // Only full-label '*.example.com' wildcards.
       if (!atstart || !atend) {
-        return NULL;
+        return nullptr;
       }
       star = &p[i];
       state &= ~LABEL_START;
@@ -784,41 +339,41 @@ static const unsigned char *valid_star(const unsigned char *p, size_t len,
       state &= ~(LABEL_HYPHEN | LABEL_START);
     } else if (p[i] == '.') {
       if ((state & (LABEL_HYPHEN | LABEL_START)) != 0) {
-        return NULL;
+        return nullptr;
       }
       state = LABEL_START;
       ++dots;
     } else if (p[i] == '-') {
       // no domain/subdomain starts with '-'
       if ((state & LABEL_START) != 0) {
-        return NULL;
+        return nullptr;
       }
       state |= LABEL_HYPHEN;
     } else {
-      return NULL;
+      return nullptr;
     }
   }
 
   // The final label must not end in a hyphen or ".", and
   // there must be at least two dots after the star.
   if ((state & (LABEL_START | LABEL_HYPHEN)) != 0 || dots < 2) {
-    return NULL;
+    return nullptr;
   }
   return star;
 }
 
 // Compare using wildcards.
-static int equal_wildcard(const unsigned char *pattern, size_t pattern_len,
-                          const unsigned char *subject, size_t subject_len,
-                          unsigned int flags) {
-  const unsigned char *star = NULL;
+int equal_wildcard(const unsigned char *pattern, size_t pattern_len,
+                   const unsigned char *subject, size_t subject_len,
+                   unsigned int flags) {
+  const unsigned char *star = nullptr;
 
   // Subject names starting with '.' can only match a wildcard pattern
   // via a subject sub-domain pattern suffix match.
   if (!(subject_len > 1 && subject[0] == '.')) {
     star = valid_star(pattern, pattern_len, flags);
   }
-  if (star == NULL) {
+  if (star == nullptr) {
     return equal_nocase(pattern, pattern_len, subject, subject_len, flags);
   }
   return wildcard_match(pattern, star - pattern, star + 1,
@@ -826,56 +381,12 @@ static int equal_wildcard(const unsigned char *pattern, size_t pattern_len,
                         subject_len, flags);
 }
 
-int x509v3_looks_like_dns_name(const unsigned char *in, size_t len) {
-  // This function is used as a heuristic for whether a common name is a
-  // hostname to be matched, or merely a decorative name to describe the
-  // subject. This heuristic must be applied to both name constraints and the
-  // common name fallback, so it must be loose enough to accept hostname
-  // common names, and tight enough to reject decorative common names.
-
-  if (len > 0 && in[len - 1] == '.') {
-    len--;
-  }
-
-  // Wildcards are allowed in front.
-  if (len >= 2 && in[0] == '*' && in[1] == '.') {
-    in += 2;
-    len -= 2;
-  }
-
-  if (len == 0) {
-    return 0;
-  }
-
-  size_t label_start = 0;
-  for (size_t i = 0; i < len; i++) {
-    unsigned char c = in[i];
-    if (OPENSSL_isalnum(c) || (c == '-' && i > label_start) ||
-        // These are not valid characters in hostnames, but commonly found
-        // in deployments outside the Web PKI.
-        c == '_' || c == ':') {
-      continue;
-    }
-
-    // Labels must not be empty.
-    if (c == '.' && i > label_start && i < len - 1) {
-      label_start = i + 1;
-      continue;
-    }
-
-    return 0;
-  }
-
-  return 1;
-}
-
 // Compare an ASN1_STRING to a supplied string. If they match return 1. If
 // cmp_type > 0 only compare if string matches the type, otherwise convert it
 // to UTF8.
-
-static int do_check_string(const ASN1_STRING *a, int cmp_type, equal_fn equal,
-                           unsigned int flags, int check_type, const char *b,
-                           size_t blen, char **peername) {
+int do_check_string(const ASN1_STRING *a, int cmp_type, equal_fn equal,
+                    unsigned int flags, int check_type, const char *b,
+                    size_t blen, char **peername) {
   int rv = 0;
 
   if (!a->data || !a->length) {
@@ -892,7 +403,7 @@ static int do_check_string(const ASN1_STRING *a, int cmp_type, equal_fn equal,
     }
     if (rv > 0 && peername) {
       *peername = OPENSSL_strndup((char *)a->data, a->length);
-      if (*peername == NULL) {
+      if (*peername == nullptr) {
         return -1;
       }
     }
@@ -904,7 +415,7 @@ static int do_check_string(const ASN1_STRING *a, int cmp_type, equal_fn equal,
       return -1;
     }
     // We check the common name against DNS name constraints if it passes
-    // |x509v3_looks_like_dns_name|. Thus we must not consider common names
+    // `x509v3_looks_like_dns_name`. Thus we must not consider common names
     // for DNS fallbacks if they fail this check.
     if (check_type == GEN_DNS && !x509v3_looks_like_dns_name(astr, astrlen)) {
       rv = 0;
@@ -913,8 +424,8 @@ static int do_check_string(const ASN1_STRING *a, int cmp_type, equal_fn equal,
     }
     if (rv > 0 && peername) {
       *peername = OPENSSL_strndup((char *)astr, astrlen);
-      if (*peername == NULL) {
-        return -1;
+      if (*peername == nullptr) {
+        rv = -1;
       }
     }
     OPENSSL_free(astr);
@@ -922,8 +433,8 @@ static int do_check_string(const ASN1_STRING *a, int cmp_type, equal_fn equal,
   return rv;
 }
 
-static int do_x509_check(const X509 *x, const char *chk, size_t chklen,
-                         unsigned int flags, int check_type, char **peername) {
+int do_x509_check(const X509 *x, const char *chk, size_t chklen,
+                  unsigned int flags, int check_type, char **peername) {
   int cnid = NID_undef;
   int alt_type;
   int rv = 0;
@@ -945,11 +456,11 @@ static int do_x509_check(const X509 *x, const char *chk, size_t chklen,
     equal = equal_case;
   }
 
-  GENERAL_NAMES *gens = reinterpret_cast<GENERAL_NAMES *>(
-      X509_get_ext_d2i(x, NID_subject_alt_name, NULL, NULL));
+  int critical;
+  UniquePtr<GENERAL_NAMES> gens(reinterpret_cast<GENERAL_NAMES *>(
+      X509_get_ext_d2i(x, NID_subject_alt_name, &critical, nullptr)));
   if (gens) {
-    for (size_t i = 0; i < sk_GENERAL_NAME_num(gens); i++) {
-      const GENERAL_NAME *gen = sk_GENERAL_NAME_value(gens, i);
+    for (const GENERAL_NAME *gen : gens.get()) {
       if (gen->type != check_type) {
         continue;
       }
@@ -967,8 +478,10 @@ static int do_x509_check(const X509 *x, const char *chk, size_t chklen,
         break;
       }
     }
-    GENERAL_NAMES_free(gens);
     return rv;
+  } else if (critical != -1) {
+    // Syntax error in the subjectAltName extension.
+    return 0;
   }
 
   // We're done if CN-ID is not pertinent
@@ -990,143 +503,11 @@ static int do_x509_check(const X509 *x, const char *chk, size_t chklen,
   return 0;
 }
 
-int X509_check_host(const X509 *x, const char *chk, size_t chklen,
-                    unsigned int flags, char **peername) {
-  if (chk == NULL) {
-    return -2;
-  }
-  if (OPENSSL_memchr(chk, '\0', chklen)) {
-    return -2;
-  }
-  return do_x509_check(x, chk, chklen, flags, GEN_DNS, peername);
-}
-
-int X509_check_email(const X509 *x, const char *chk, size_t chklen,
-                     unsigned int flags) {
-  if (chk == NULL) {
-    return -2;
-  }
-  if (OPENSSL_memchr(chk, '\0', chklen)) {
-    return -2;
-  }
-  return do_x509_check(x, chk, chklen, flags, GEN_EMAIL, NULL);
-}
-
-int X509_check_ip(const X509 *x, const unsigned char *chk, size_t chklen,
-                  unsigned int flags) {
-  if (chk == NULL) {
-    return -2;
-  }
-  return do_x509_check(x, (const char *)chk, chklen, flags, GEN_IPADD, NULL);
-}
-
-int X509_check_ip_asc(const X509 *x, const char *ipasc, unsigned int flags) {
-  unsigned char ipout[16];
-  size_t iplen;
-
-  if (ipasc == NULL) {
-    return -2;
-  }
-  iplen = (size_t)x509v3_a2i_ipadd(ipout, ipasc);
-  if (iplen == 0) {
-    return -2;
-  }
-  return do_x509_check(x, (const char *)ipout, iplen, flags, GEN_IPADD, NULL);
-}
-
-// Convert IP addresses both IPv4 and IPv6 into an OCTET STRING compatible
-// with RFC 3280.
-
-ASN1_OCTET_STRING *a2i_IPADDRESS(const char *ipasc) {
-  unsigned char ipout[16];
-  ASN1_OCTET_STRING *ret;
-  int iplen;
-
-  iplen = x509v3_a2i_ipadd(ipout, ipasc);
-  if (!iplen) {
-    return NULL;
-  }
-
-  ret = ASN1_OCTET_STRING_new();
-  if (!ret) {
-    return NULL;
-  }
-  if (!ASN1_OCTET_STRING_set(ret, ipout, iplen)) {
-    ASN1_OCTET_STRING_free(ret);
-    return NULL;
-  }
-  return ret;
-}
-
-ASN1_OCTET_STRING *a2i_IPADDRESS_NC(const char *ipasc) {
-  ASN1_OCTET_STRING *ret = NULL;
-  unsigned char ipout[32];
-  char *iptmp = NULL, *p;
-  int iplen1, iplen2;
-  // FIXME: yes, this function takes a const pointer and writes to it!
-  p = const_cast<char *>(strchr(ipasc, '/'));
-  if (!p) {
-    return NULL;
-  }
-  iptmp = OPENSSL_strdup(ipasc);
-  if (!iptmp) {
-    return NULL;
-  }
-  p = iptmp + (p - ipasc);
-  *p++ = 0;
-
-  iplen1 = x509v3_a2i_ipadd(ipout, iptmp);
-
-  if (!iplen1) {
-    goto err;
-  }
-
-  iplen2 = x509v3_a2i_ipadd(ipout + iplen1, p);
-
-  OPENSSL_free(iptmp);
-  iptmp = NULL;
-
-  if (!iplen2 || (iplen1 != iplen2)) {
-    goto err;
-  }
-
-  ret = ASN1_OCTET_STRING_new();
-  if (!ret) {
-    goto err;
-  }
-  if (!ASN1_OCTET_STRING_set(ret, ipout, iplen1 + iplen2)) {
-    goto err;
-  }
-
-  return ret;
-
-err:
-  OPENSSL_free(iptmp);
-  ASN1_OCTET_STRING_free(ret);
-  return NULL;
-}
-
-int x509v3_a2i_ipadd(uint8_t ipout[16], const char *ipasc) {
-  // If string contains a ':' assume IPv6
-
-  if (strchr(ipasc, ':')) {
-    if (!ipv6_from_asc(ipout, ipasc)) {
-      return 0;
-    }
-    return 16;
-  } else {
-    if (!ipv4_from_asc(ipout, ipasc)) {
-      return 0;
-    }
-    return 4;
-  }
-}
-
 // get_ipv4_component consumes one IPv4 component, terminated by either '.' or
-// the end of the string, from |*str|. On success, it returns one, sets |*out|
-// to the component, and advances |*str| to the first unconsumed character. On
+// the end of the string, from `*str`. On success, it returns one, sets `*out`
+// to the component, and advances `*str` to the first unconsumed character. On
 // invalid input, it returns zero.
-static int get_ipv4_component(uint8_t *out_byte, const char **str) {
+int get_ipv4_component(uint8_t *out_byte, const char **str) {
   // Store a slightly larger intermediary so the overflow check is easier.
   uint32_t out = 0;
   for (;;) {
@@ -1151,9 +532,9 @@ static int get_ipv4_component(uint8_t *out_byte, const char **str) {
   }
 }
 
-// get_ipv4_dot consumes a '.' from |*str| and advances it. It returns one on
-// success and zero if |*str| does not point to a '.'.
-static int get_ipv4_dot(const char **str) {
+// get_ipv4_dot consumes a '.' from `*str` and advances it. It returns one on
+// success and zero if `*str` does not point to a '.'.
+int get_ipv4_dot(const char **str) {
   if (**str != '.') {
     return 0;
   }
@@ -1161,7 +542,7 @@ static int get_ipv4_dot(const char **str) {
   return 1;
 }
 
-static int ipv4_from_asc(uint8_t v4[4], const char *in) {
+int ipv4_from_asc(uint8_t v4[4], const char *in) {
   if (!get_ipv4_component(&v4[0], &in) || !get_ipv4_dot(&in) ||
       !get_ipv4_component(&v4[1], &in) || !get_ipv4_dot(&in) ||
       !get_ipv4_component(&v4[2], &in) || !get_ipv4_dot(&in) ||
@@ -1182,7 +563,69 @@ typedef struct {
   int zero_cnt;
 } IPV6_STAT;
 
-static int ipv6_from_asc(uint8_t v6[16], const char *in) {
+// Convert a string of up to 4 hex digits into the corresponding IPv6 form.
+int ipv6_hex(uint8_t *out, const char *in, size_t inlen) {
+  if (inlen > 4) {
+    return 0;
+  }
+  uint16_t num = 0;
+  while (inlen--) {
+    uint8_t val;
+    if (!OPENSSL_fromxdigit(&val, *in++)) {
+      return 0;
+    }
+    num = (num << 4) | val;
+  }
+  out[0] = num >> 8;
+  out[1] = num & 0xff;
+  return 1;
+}
+
+int ipv6_cb(const char *elem, size_t len, void *usr) {
+  IPV6_STAT *s = reinterpret_cast<IPV6_STAT *>(usr);
+  // Error if 16 bytes written
+  if (s->total == 16) {
+    return 0;
+  }
+  if (len == 0) {
+    // Zero length element, corresponds to '::'
+    if (s->zero_pos == -1) {
+      s->zero_pos = s->total;
+    } else if (s->zero_pos != s->total) {
+      // If we've already got a :: its an error
+      return 0;
+    }
+    if (s->zero_cnt >= 3) {
+      // More than three zeros is an error.
+      return 0;
+    }
+    s->zero_cnt++;
+  } else {
+    // If more than 4 characters could be final a.b.c.d form
+    if (len > 4) {
+      // Need at least 4 bytes left
+      if (s->total > 12) {
+        return 0;
+      }
+      // Must be end of string
+      if (elem[len]) {
+        return 0;
+      }
+      if (!ipv4_from_asc(s->tmp + s->total, elem)) {
+        return 0;
+      }
+      s->total += 4;
+    } else {
+      if (!ipv6_hex(s->tmp + s->total, elem, len)) {
+        return 0;
+      }
+      s->total += 2;
+    }
+  }
+  return 1;
+}
+
+int ipv6_from_asc(uint8_t v6[16], const char *in) {
   IPV6_STAT v6stat;
   v6stat.total = 0;
   v6stat.zero_pos = -1;
@@ -1244,71 +687,583 @@ static int ipv6_from_asc(uint8_t v6[16], const char *in) {
   return 1;
 }
 
-static int ipv6_cb(const char *elem, size_t len, void *usr) {
-  IPV6_STAT *s = reinterpret_cast<IPV6_STAT *>(usr);
-  // Error if 16 bytes written
-  if (s->total == 16) {
-    return 0;
+}  // namespace
+
+int bssl::X509V3_add_value(const char *name, const char *value,
+                           STACK_OF(CONF_VALUE) **extlist) {
+  return x509V3_add_len_value(name, value, value != nullptr ? strlen(value) : 0,
+                              /*omit_value=*/value == nullptr, extlist);
+}
+
+int bssl::x509V3_add_value_asn1_string(const char *name,
+                                       const ASN1_STRING *value,
+                                       STACK_OF(CONF_VALUE) **extlist) {
+  return x509V3_add_len_value(name, (const char *)value->data, value->length,
+                              /*omit_value=*/0, extlist);
+}
+
+// Free function for STACK_OF(CONF_VALUE)
+
+void X509V3_conf_free(CONF_VALUE *conf) {
+  if (!conf) {
+    return;
   }
-  if (len == 0) {
-    // Zero length element, corresponds to '::'
-    if (s->zero_pos == -1) {
-      s->zero_pos = s->total;
-    } else if (s->zero_pos != s->total) {
-      // If we've already got a :: its an error
-      return 0;
-    }
-    if (s->zero_cnt >= 3) {
-      // More than three zeros is an error.
-      return 0;
-    }
-    s->zero_cnt++;
+  OPENSSL_free(conf->name);
+  OPENSSL_free(conf->value);
+  OPENSSL_free(conf->section);
+  OPENSSL_free(conf);
+}
+
+int bssl::X509V3_add_value_bool(const char *name, int asn1_bool,
+                                STACK_OF(CONF_VALUE) **extlist) {
+  if (asn1_bool) {
+    return X509V3_add_value(name, "TRUE", extlist);
+  }
+  return X509V3_add_value(name, "FALSE", extlist);
+}
+
+char *i2s_ASN1_ENUMERATED(const X509V3_EXT_METHOD *method,
+                          const ASN1_ENUMERATED *a) {
+  BIGNUM *bntmp = nullptr;
+  char *strtmp = nullptr;
+  if (!a) {
+    return nullptr;
+  }
+  if (!(bntmp = ASN1_ENUMERATED_to_BN(a, nullptr)) ||
+      !(strtmp = bignum_to_string(bntmp))) {
+  }
+  BN_free(bntmp);
+  return strtmp;
+}
+
+char *i2s_ASN1_INTEGER(const X509V3_EXT_METHOD *method, const ASN1_INTEGER *a) {
+  BIGNUM *bntmp = nullptr;
+  char *strtmp = nullptr;
+  if (!a) {
+    return nullptr;
+  }
+  if (!(bntmp = ASN1_INTEGER_to_BN(a, nullptr)) ||
+      !(strtmp = bignum_to_string(bntmp))) {
+  }
+  BN_free(bntmp);
+  return strtmp;
+}
+
+ASN1_INTEGER *s2i_ASN1_INTEGER(const X509V3_EXT_METHOD *method,
+                               const char *value) {
+  BIGNUM *bn = nullptr;
+  ASN1_INTEGER *aint;
+  int isneg, ishex;
+  int ret;
+  if (!value) {
+    OPENSSL_PUT_ERROR(X509V3, X509V3_R_INVALID_NULL_VALUE);
+    return nullptr;
+  }
+  bn = BN_new();
+  if (value[0] == '-') {
+    value++;
+    isneg = 1;
   } else {
-    // If more than 4 characters could be final a.b.c.d form
-    if (len > 4) {
-      // Need at least 4 bytes left
-      if (s->total > 12) {
-        return 0;
-      }
-      // Must be end of string
-      if (elem[len]) {
-        return 0;
-      }
-      if (!ipv4_from_asc(s->tmp + s->total, elem)) {
-        return 0;
-      }
-      s->total += 4;
-    } else {
-      if (!ipv6_hex(s->tmp + s->total, elem, len)) {
-        return 0;
-      }
-      s->total += 2;
-    }
+    isneg = 0;
   }
-  return 1;
+
+  if (value[0] == '0' && ((value[1] == 'x') || (value[1] == 'X'))) {
+    value += 2;
+    ishex = 1;
+  } else {
+    ishex = 0;
+  }
+
+  if (ishex) {
+    ret = BN_hex2bn(&bn, value);
+  } else {
+    // Decoding from decimal scales quadratically in the input length. Bound the
+    // largest decimal input we accept in the config parser. 8,192 decimal
+    // digits allows values up to 27,213 bits. This exceeds the largest RSA,
+    // DSA, or DH modulus we support, and those are not usefully represented in
+    // decimal.
+    if (strlen(value) > 8192) {
+      BN_free(bn);
+      OPENSSL_PUT_ERROR(X509V3, X509V3_R_INVALID_NUMBER);
+      return nullptr;
+    }
+    ret = BN_dec2bn(&bn, value);
+  }
+
+  if (!ret || value[ret]) {
+    BN_free(bn);
+    OPENSSL_PUT_ERROR(X509V3, X509V3_R_BN_DEC2BN_ERROR);
+    return nullptr;
+  }
+
+  if (isneg && BN_is_zero(bn)) {
+    isneg = 0;
+  }
+
+  aint = BN_to_ASN1_INTEGER(bn, nullptr);
+  BN_free(bn);
+  if (!aint) {
+    OPENSSL_PUT_ERROR(X509V3, X509V3_R_BN_TO_ASN1_INTEGER_ERROR);
+    return nullptr;
+  }
+  if (isneg) {
+    aint->type |= V_ASN1_NEG;
+  }
+  return aint;
 }
 
-// Convert a string of up to 4 hex digits into the corresponding IPv6 form.
-
-static int ipv6_hex(uint8_t *out, const char *in, size_t inlen) {
-  if (inlen > 4) {
+int bssl::X509V3_add_value_int(const char *name, const ASN1_INTEGER *aint,
+                               STACK_OF(CONF_VALUE) **extlist) {
+  char *strtmp;
+  int ret;
+  if (!aint) {
+    return 1;
+  }
+  if (!(strtmp = i2s_ASN1_INTEGER(nullptr, aint))) {
     return 0;
   }
-  uint16_t num = 0;
-  while (inlen--) {
-    uint8_t val;
-    if (!OPENSSL_fromxdigit(&val, *in++)) {
-      return 0;
-    }
-    num = (num << 4) | val;
+  ret = X509V3_add_value(name, strtmp, extlist);
+  OPENSSL_free(strtmp);
+  return ret;
+}
+
+int bssl::X509V3_bool_from_string(const char *str, ASN1_BOOLEAN *out_bool) {
+  if (!strcmp(str, "TRUE") || !strcmp(str, "true") || !strcmp(str, "Y") ||
+      !strcmp(str, "y") || !strcmp(str, "YES") || !strcmp(str, "yes")) {
+    *out_bool = ASN1_BOOLEAN_TRUE;
+    return 1;
   }
-  out[0] = num >> 8;
-  out[1] = num & 0xff;
+  if (!strcmp(str, "FALSE") || !strcmp(str, "false") || !strcmp(str, "N") ||
+      !strcmp(str, "n") || !strcmp(str, "NO") || !strcmp(str, "no")) {
+    *out_bool = ASN1_BOOLEAN_FALSE;
+    return 1;
+  }
+  OPENSSL_PUT_ERROR(X509V3, X509V3_R_INVALID_BOOLEAN_STRING);
+  return 0;
+}
+
+int bssl::X509V3_get_value_bool(const CONF_VALUE *value,
+                                ASN1_BOOLEAN *out_bool) {
+  const char *btmp = value->value;
+  if (btmp == nullptr) {
+    OPENSSL_PUT_ERROR(X509V3, X509V3_R_INVALID_BOOLEAN_STRING);
+    goto err;
+  }
+  if (!X509V3_bool_from_string(btmp, out_bool)) {
+    goto err;
+  }
+  return 1;
+
+err:
+  X509V3_conf_err(value);
+  return 0;
+}
+
+int bssl::X509V3_get_value_int(const CONF_VALUE *value, ASN1_INTEGER **aint) {
+  ASN1_INTEGER *itmp;
+  if (!(itmp = s2i_ASN1_INTEGER(nullptr, value->value))) {
+    X509V3_conf_err(value);
+    return 0;
+  }
+  ASN1_INTEGER_free(*aint);
+  *aint = itmp;
   return 1;
 }
 
-int X509V3_NAME_from_section(X509_NAME *nm, const STACK_OF(CONF_VALUE) *dn_sk,
-                             int chtype) {
+#define HDR_NAME 1
+#define HDR_VALUE 2
+
+STACK_OF(CONF_VALUE) *bssl::X509V3_parse_list(const char *line) {
+  char *p, *q, c;
+  char *ntmp, *vtmp;
+  STACK_OF(CONF_VALUE) *values = nullptr;
+  char *linebuf;
+  int state;
+  // We are going to modify the line so copy it first
+  // TODO(davidben): Rewrite this parser with `std::string_view`. It doesn't
+  // need to copy the string.
+  linebuf = OPENSSL_strdup(line);
+  if (linebuf == nullptr) {
+    goto err;
+  }
+  state = HDR_NAME;
+  ntmp = nullptr;
+  // Go through all characters
+  for (p = linebuf, q = linebuf; (c = *p) && (c != '\r') && (c != '\n'); p++) {
+    switch (state) {
+      case HDR_NAME:
+        if (c == ':') {
+          state = HDR_VALUE;
+          *p = 0;
+          ntmp = strip_spaces(q);
+          if (!ntmp) {
+            OPENSSL_PUT_ERROR(X509V3, X509V3_R_INVALID_NULL_NAME);
+            goto err;
+          }
+          q = p + 1;
+        } else if (c == ',') {
+          *p = 0;
+          ntmp = strip_spaces(q);
+          q = p + 1;
+          if (!ntmp) {
+            OPENSSL_PUT_ERROR(X509V3, X509V3_R_INVALID_NULL_NAME);
+            goto err;
+          }
+          X509V3_add_value(ntmp, nullptr, &values);
+        }
+        break;
+
+      case HDR_VALUE:
+        if (c == ',') {
+          state = HDR_NAME;
+          *p = 0;
+          vtmp = strip_spaces(q);
+          if (!vtmp) {
+            OPENSSL_PUT_ERROR(X509V3, X509V3_R_INVALID_NULL_VALUE);
+            goto err;
+          }
+          X509V3_add_value(ntmp, vtmp, &values);
+          ntmp = nullptr;
+          q = p + 1;
+        }
+    }
+  }
+
+  if (state == HDR_VALUE) {
+    vtmp = strip_spaces(q);
+    if (!vtmp) {
+      OPENSSL_PUT_ERROR(X509V3, X509V3_R_INVALID_NULL_VALUE);
+      goto err;
+    }
+    X509V3_add_value(ntmp, vtmp, &values);
+  } else {
+    ntmp = strip_spaces(q);
+    if (!ntmp) {
+      OPENSSL_PUT_ERROR(X509V3, X509V3_R_INVALID_NULL_NAME);
+      goto err;
+    }
+    X509V3_add_value(ntmp, nullptr, &values);
+  }
+  OPENSSL_free(linebuf);
+  return values;
+
+err:
+  OPENSSL_free(linebuf);
+  sk_CONF_VALUE_pop_free(values, X509V3_conf_free);
+  return nullptr;
+}
+
+// hex string utilities
+
+char *bssl::x509v3_bytes_to_hex(const uint8_t *in, size_t len) {
+  CBB cbb;
+  if (!CBB_init(&cbb, len * 3 + 1)) {
+    goto err;
+  }
+  for (size_t i = 0; i < len; i++) {
+    static const char hex[] = "0123456789ABCDEF";
+    if ((i > 0 && !CBB_add_u8(&cbb, ':')) ||
+        !CBB_add_u8(&cbb, hex[in[i] >> 4]) ||
+        !CBB_add_u8(&cbb, hex[in[i] & 0xf])) {
+      goto err;
+    }
+  }
+  uint8_t *ret;
+  size_t unused_len;
+  if (!CBB_add_u8(&cbb, 0) || !CBB_finish(&cbb, &ret, &unused_len)) {
+    goto err;
+  }
+
+  return (char *)ret;
+
+err:
+  CBB_cleanup(&cbb);
+  return nullptr;
+}
+
+unsigned char *bssl::x509v3_hex_to_bytes(const char *str, size_t *len) {
+  unsigned char *hexbuf, *q;
+  unsigned char ch, cl, *p;
+  uint8_t high, low;
+  if (!str) {
+    OPENSSL_PUT_ERROR(X509V3, X509V3_R_INVALID_NULL_ARGUMENT);
+    return nullptr;
+  }
+  if (!(hexbuf =
+            reinterpret_cast<uint8_t *>(OPENSSL_malloc(strlen(str) >> 1)))) {
+    goto err;
+  }
+  for (p = (unsigned char *)str, q = hexbuf; *p;) {
+    ch = *p++;
+    if (ch == ':') {
+      continue;
+    }
+    cl = *p++;
+    if (!cl) {
+      OPENSSL_PUT_ERROR(X509V3, X509V3_R_ODD_NUMBER_OF_DIGITS);
+      OPENSSL_free(hexbuf);
+      return nullptr;
+    }
+    if (!OPENSSL_fromxdigit(&high, ch)) {
+      goto badhex;
+    }
+    if (!OPENSSL_fromxdigit(&low, cl)) {
+      goto badhex;
+    }
+    *q++ = (high << 4) | low;
+  }
+
+  if (len) {
+    *len = q - hexbuf;
+  }
+
+  return hexbuf;
+
+err:
+  OPENSSL_free(hexbuf);
+  return nullptr;
+
+badhex:
+  OPENSSL_free(hexbuf);
+  OPENSSL_PUT_ERROR(X509V3, X509V3_R_ILLEGAL_HEX_DIGIT);
+  return nullptr;
+}
+
+int bssl::x509v3_conf_name_matches(const char *name, const char *cmp) {
+  // `name` must begin with `cmp`.
+  size_t len = strlen(cmp);
+  if (strncmp(name, cmp, len) != 0) {
+    return 0;
+  }
+  // `name` must either be equal to `cmp` or begin with `cmp`, followed by '.'.
+  return name[len] == '\0' || name[len] == '.';
+}
+
+STACK_OF(OPENSSL_STRING) *X509_get1_email(const X509 *x) {
+  int critical;
+  UniquePtr<GENERAL_NAMES> gens(reinterpret_cast<GENERAL_NAMES *>(
+      X509_get_ext_d2i(x, NID_subject_alt_name, &critical, nullptr)));
+  if (!gens && critical != -1) {
+    return nullptr;
+  }
+  return get_email(X509_get_subject_name(x), gens.get()).release();
+}
+
+STACK_OF(OPENSSL_STRING) *X509_get1_ocsp(const X509 *x) {
+  UniquePtr<AUTHORITY_INFO_ACCESS> info(
+      reinterpret_cast<AUTHORITY_INFO_ACCESS *>(
+          X509_get_ext_d2i(x, NID_info_access, nullptr, nullptr)));
+  if (!info) {
+    return nullptr;
+  }
+  UniquePtr<STACK_OF(OPENSSL_STRING)> ret;
+  for (const ACCESS_DESCRIPTION *ad : info.get()) {
+    if (OBJ_obj2nid(ad->method) == NID_ad_OCSP) {
+      if (ad->location->type == GEN_URI) {
+        if (!append_ia5(&ret, ad->location->d.uniformResourceIdentifier)) {
+          return nullptr;
+        }
+      }
+    }
+  }
+  sk_OPENSSL_STRING_sort_and_dedup(ret.get(), str_free);
+  return ret.release();
+}
+
+STACK_OF(OPENSSL_STRING) *X509_REQ_get1_email(const X509_REQ *x) {
+  UniquePtr<STACK_OF(X509_EXTENSION)> exts(X509_REQ_get_extensions(x));
+  int critical;
+  UniquePtr<GENERAL_NAMES> gens(reinterpret_cast<GENERAL_NAMES *>(
+      X509V3_get_d2i(exts.get(), NID_subject_alt_name, &critical, nullptr)));
+  if (!gens && critical != -1) {
+    return nullptr;
+  }
+  return get_email(X509_REQ_get_subject_name(x), gens.get()).release();
+}
+
+void X509_email_free(STACK_OF(OPENSSL_STRING) *sk) {
+  sk_OPENSSL_STRING_pop_free(sk, str_free);
+}
+
+int bssl::x509v3_looks_like_dns_name(const unsigned char *in, size_t len) {
+  // This function is used as a heuristic for whether a common name is a
+  // hostname to be matched, or merely a decorative name to describe the
+  // subject. This heuristic must be applied to both name constraints and the
+  // common name fallback, so it must be loose enough to accept hostname
+  // common names, and tight enough to reject decorative common names.
+
+  if (len > 0 && in[len - 1] == '.') {
+    len--;
+  }
+
+  // Wildcards are allowed in front.
+  if (len >= 2 && in[0] == '*' && in[1] == '.') {
+    in += 2;
+    len -= 2;
+  }
+
+  if (len == 0) {
+    return 0;
+  }
+
+  size_t label_start = 0;
+  for (size_t i = 0; i < len; i++) {
+    unsigned char c = in[i];
+    if (OPENSSL_isalnum(c) || (c == '-' && i > label_start) ||
+        // These are not valid characters in hostnames, but commonly found
+        // in deployments outside the Web PKI.
+        c == '_' || c == ':') {
+      continue;
+    }
+
+    // Labels must not be empty.
+    if (c == '.' && i > label_start && i < len - 1) {
+      label_start = i + 1;
+      continue;
+    }
+
+    return 0;
+  }
+
+  return 1;
+}
+
+int X509_check_host(const X509 *x, const char *chk, size_t chklen,
+                    unsigned int flags, char **peername) {
+  if (chk == nullptr) {
+    return -2;
+  }
+  if (OPENSSL_memchr(chk, '\0', chklen)) {
+    return -2;
+  }
+  return do_x509_check(x, chk, chklen, flags, GEN_DNS, peername);
+}
+
+int X509_check_email(const X509 *x, const char *chk, size_t chklen,
+                     unsigned int flags) {
+  if (chk == nullptr) {
+    return -2;
+  }
+  if (OPENSSL_memchr(chk, '\0', chklen)) {
+    return -2;
+  }
+  return do_x509_check(x, chk, chklen, flags, GEN_EMAIL, nullptr);
+}
+
+int X509_check_ip(const X509 *x, const unsigned char *chk, size_t chklen,
+                  unsigned int flags) {
+  if (chk == nullptr) {
+    return -2;
+  }
+  return do_x509_check(x, (const char *)chk, chklen, flags, GEN_IPADD, nullptr);
+}
+
+int X509_check_ip_asc(const X509 *x, const char *ipasc, unsigned int flags) {
+  unsigned char ipout[16];
+  size_t iplen;
+
+  if (ipasc == nullptr) {
+    return -2;
+  }
+  iplen = (size_t)x509v3_a2i_ipadd(ipout, ipasc);
+  if (iplen == 0) {
+    return -2;
+  }
+  return do_x509_check(x, (const char *)ipout, iplen, flags, GEN_IPADD,
+                       nullptr);
+}
+
+// Convert IP addresses both IPv4 and IPv6 into an OCTET STRING compatible
+// with RFC 3280.
+
+ASN1_OCTET_STRING *a2i_IPADDRESS(const char *ipasc) {
+  unsigned char ipout[16];
+  ASN1_OCTET_STRING *ret;
+  int iplen;
+
+  iplen = x509v3_a2i_ipadd(ipout, ipasc);
+  if (!iplen) {
+    return nullptr;
+  }
+
+  ret = ASN1_OCTET_STRING_new();
+  if (!ret) {
+    return nullptr;
+  }
+  if (!ASN1_OCTET_STRING_set(ret, ipout, iplen)) {
+    ASN1_OCTET_STRING_free(ret);
+    return nullptr;
+  }
+  return ret;
+}
+
+ASN1_OCTET_STRING *a2i_IPADDRESS_NC(const char *ipasc) {
+  ASN1_OCTET_STRING *ret = nullptr;
+  unsigned char ipout[32];
+  char *iptmp = nullptr, *p;
+  int iplen1, iplen2;
+  // FIXME: yes, this function takes a const pointer and writes to it!
+  p = const_cast<char *>(strchr(ipasc, '/'));
+  if (!p) {
+    return nullptr;
+  }
+  iptmp = OPENSSL_strdup(ipasc);
+  if (!iptmp) {
+    return nullptr;
+  }
+  p = iptmp + (p - ipasc);
+  *p++ = 0;
+
+  iplen1 = x509v3_a2i_ipadd(ipout, iptmp);
+
+  if (!iplen1) {
+    goto err;
+  }
+
+  iplen2 = x509v3_a2i_ipadd(ipout + iplen1, p);
+
+  OPENSSL_free(iptmp);
+  iptmp = nullptr;
+
+  if (!iplen2 || (iplen1 != iplen2)) {
+    goto err;
+  }
+
+  ret = ASN1_OCTET_STRING_new();
+  if (!ret) {
+    goto err;
+  }
+  if (!ASN1_OCTET_STRING_set(ret, ipout, iplen1 + iplen2)) {
+    goto err;
+  }
+
+  return ret;
+
+err:
+  OPENSSL_free(iptmp);
+  ASN1_OCTET_STRING_free(ret);
+  return nullptr;
+}
+
+int bssl::x509v3_a2i_ipadd(uint8_t ipout[16], const char *ipasc) {
+  // If string contains a ':' assume IPv6
+
+  if (strchr(ipasc, ':')) {
+    if (!ipv6_from_asc(ipout, ipasc)) {
+      return 0;
+    }
+    return 16;
+  } else {
+    if (!ipv4_from_asc(ipout, ipasc)) {
+      return 0;
+    }
+    return 4;
+  }
+}
+
+int bssl::X509V3_NAME_from_section(X509_NAME *nm,
+                                   const STACK_OF(CONF_VALUE) *dn_sk,
+                                   int chtype) {
   if (!nm) {
     return 0;
   }
