@@ -277,6 +277,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL Darwin AND CMAKE_SYSTEM_PROCESSOR MATCHES "amd64|x
     gen/bcm/ghash-x86_64-apple.S
     gen/bcm/p256-x86_64-asm-apple.S
     gen/bcm/p256_beeu-x86_64-asm-apple.S
+    gen/bcm/p384-x86_64-asm-apple.S
     gen/bcm/rdrand-x86_64-apple.S
     gen/bcm/rsaz-avx2-apple.S
     gen/bcm/sha1-x86_64-apple.S
@@ -299,6 +300,7 @@ elseif(CMAKE_SYSTEM_NAME MATCHES "Linux|Android|FreeBSD|OpenBSD" AND CMAKE_SYSTE
     gen/bcm/ghash-x86_64-linux.S
     gen/bcm/p256-x86_64-asm-linux.S
     gen/bcm/p256_beeu-x86_64-asm-linux.S
+    gen/bcm/p384-x86_64-asm-linux.S
     gen/bcm/rdrand-x86_64-linux.S
     gen/bcm/rsaz-avx2-linux.S
     gen/bcm/sha1-x86_64-linux.S
@@ -321,6 +323,7 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL Darwin AND CMAKE_SYSTEM_PROCESSOR MATCHES "arm
     gen/bcm/ghashv8-armv8-apple.S
     gen/bcm/p256-armv8-asm-apple.S
     gen/bcm/p256_beeu-armv8-asm-apple.S
+    gen/bcm/p384-armv8-asm-apple.S
     gen/bcm/sha1-armv8-apple.S
     gen/bcm/sha256-armv8-apple.S
     gen/bcm/sha512-armv8-apple.S
@@ -337,6 +340,7 @@ elseif(CMAKE_SYSTEM_NAME MATCHES "Linux|Android|FreeBSD|OpenBSD" AND CMAKE_SYSTE
     gen/bcm/ghashv8-armv8-linux.S
     gen/bcm/p256-armv8-asm-linux.S
     gen/bcm/p256_beeu-armv8-asm-linux.S
+    gen/bcm/p384-armv8-asm-linux.S
     gen/bcm/sha1-armv8-linux.S
     gen/bcm/sha256-armv8-linux.S
     gen/bcm/sha512-armv8-linux.S
@@ -356,6 +360,7 @@ elseif(CMAKE_SYSTEM_NAME MATCHES "Windows" AND CMAKE_SYSTEM_PROCESSOR MATCHES "A
     gen/bcm/ghashv8-armv8-win.S
     gen/bcm/p256-armv8-asm-win.S
     gen/bcm/p256_beeu-armv8-asm-win.S
+    gen/bcm/p384-armv8-asm-win.S
     gen/bcm/sha1-armv8-win.S
     gen/bcm/sha256-armv8-win.S
     gen/bcm/sha512-armv8-win.S
