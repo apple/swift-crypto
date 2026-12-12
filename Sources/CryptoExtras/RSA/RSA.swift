@@ -501,13 +501,12 @@ extension _RSA.Signing.PublicKey {
 
     /// Verifies an RSASSA-PKCS1-v1_5 signature against a caller-supplied payload, without checking that the payload is a `DigestInfo`.
     ///
-    /// - Warning: This is a building block for a signature scheme, not a complete one. The padding is checked and the
-    ///   recovered payload is compared with `payload`, but nothing checks that `payload` is appropriate. The caller is
-    ///   responsible for that, normally by making it the DER-encoded `DigestInfo` of the message. Accepting arbitrary
-    ///   payloads is not a secure signature scheme.
+    /// This method checks padding and compares the recovered payload with `payload`.
     ///
-    /// Prefer ``isValidSignature(_:for:padding:)-1j4vl`` unless you must interoperate with signers that do not produce a
-    /// `DigestInfo`, such as some smart cards and HSMs.
+    /// - Warning: The caller is responsible for validating the payload is appropriate. Accepting arbitrary payloads is
+    ///            not a secure signature scheme. This method is provided as a building block for interoperating with
+    ///            signers that do not produce a `DigestInfo`, such as some smart cards and HSMs.
+    ///            Users should prefer `isValidSignature(_:for:padding:)` in most cases.
     ///
     /// - Parameters:
     ///   - signature: The signature to verify.
