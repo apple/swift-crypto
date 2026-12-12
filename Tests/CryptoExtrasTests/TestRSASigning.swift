@@ -373,18 +373,6 @@ final class TestRSASigning: XCTestCase {
         -----END PRIVATE KEY-----
         """
 
-    private static let uncheckedPayloadPublicKeyPEM = """
-        -----BEGIN PUBLIC KEY-----
-        MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAixVB0RDiuZxPKVDR4ANH
-        fRHLFGumd0tiK3k/myr9fLeefZdhZFi2SCBqKpEUEUZjRuOQsrH2YZbUL8i0ZMU0
-        JD1XSt99Lf4EVsCC1hz9OybNb2UWEHFGd4r0VqCQXDSuGvDM3gLKRiBASNYueFr1
-        TDoEW54KpR3jCYmER9DbEV/UxL2Y6irSqsGQxZDEg77oyiA9lhQwFIwV9zgzEpbp
-        6g1XeToa0izfRpXG1kz2GNgHNiFsU++xXhJdHnuw4vLWLSaEdRbwJQ8HrZ/HAEVt
-        W+W8R9YlGHNLMuXXxq9olfXEzCKduvYiu72fXjsEPQRCJghrhP+DUTGzN/0hXQOx
-        QwIDAQAB
-        -----END PUBLIC KEY-----
-        """
-
     private static func uncheckedPayloadSignature(_ hex: String) throws -> _RSA.Signing.RSASignature {
         _RSA.Signing.RSASignature(rawRepresentation: try Array(hexString: hex))
     }
@@ -442,7 +430,7 @@ final class TestRSASigning: XCTestCase {
         """
 
     func testUncheckedPKCS1v1_5PayloadDigestInfo() throws {
-        let key = try _RSA.Signing.PublicKey(pemRepresentation: Self.uncheckedPayloadPublicKeyPEM)
+        let key = try _RSA.Signing.PrivateKey(pemRepresentation: Self.uncheckedPayloadPrivateKeyPEM).publicKey
         let signature = try Self.uncheckedPayloadSignature(Self.uncheckedPayloadDigestInfoSignature)
         let digestInfo = try Array(hexString: Self.uncheckedPayloadDigestInfo)
         XCTAssertTrue(key.isValidSignature(signature, forUnsafeUncheckedPKCS1v1_5Payload: digestInfo))
@@ -464,7 +452,7 @@ final class TestRSASigning: XCTestCase {
     }
 
     func testUncheckedPKCS1v1_5PayloadNonDigestInfo() throws {
-        let key = try _RSA.Signing.PublicKey(pemRepresentation: Self.uncheckedPayloadPublicKeyPEM)
+        let key = try _RSA.Signing.PrivateKey(pemRepresentation: Self.uncheckedPayloadPrivateKeyPEM).publicKey
         let signature = try Self.uncheckedPayloadSignature(Self.uncheckedPayloadBareDigestSignature)
         let digest = try Array(hexString: Self.uncheckedPayloadDigest)
         XCTAssertTrue(key.isValidSignature(signature, forUnsafeUncheckedPKCS1v1_5Payload: digest))
@@ -473,7 +461,7 @@ final class TestRSASigning: XCTestCase {
     }
 
     func testUncheckedPKCS1v1_5PayloadRejectsEmptyPayload() throws {
-        let key = try _RSA.Signing.PublicKey(pemRepresentation: Self.uncheckedPayloadPublicKeyPEM)
+        let key = try _RSA.Signing.PrivateKey(pemRepresentation: Self.uncheckedPayloadPrivateKeyPEM).publicKey
         // BoringSSL accepts the empty recovered payload, so the API must reject it explicitly.
         let signature = try Self.uncheckedPayloadSignature(Self.uncheckedPayloadEmptySignature)
         XCTAssertFalse(key.isValidSignature(signature, forUnsafeUncheckedPKCS1v1_5Payload: [UInt8]()))
@@ -482,7 +470,7 @@ final class TestRSASigning: XCTestCase {
     }
 
     func testUncheckedPKCS1v1_5PayloadRejectsMalformedSignatures() throws {
-        let key = try _RSA.Signing.PublicKey(pemRepresentation: Self.uncheckedPayloadPublicKeyPEM)
+        let key = try _RSA.Signing.PrivateKey(pemRepresentation: Self.uncheckedPayloadPrivateKeyPEM).publicKey
         let digestInfo = try Array(hexString: Self.uncheckedPayloadDigestInfo)
         let valid = try Self.uncheckedPayloadSignature(Self.uncheckedPayloadDigestInfoSignature)
 
