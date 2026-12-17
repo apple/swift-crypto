@@ -27,7 +27,7 @@ enum TestError: Error {
 func nullTestVectorForAlgorithm<H: HashFunction>(hashFunction: H.Type) throws -> String {
 #if !CRYPTOKIT_IN_SEP
 #if canImport(CryptoKit, _version: 324.0.4)
-    if #available(iOS 19.0, macOS 16.0, watchOS 12.0, tvOS 19.0, macCatalyst 19.0, visionOS 2.0, *) {
+    if #available(iOS 26.0, macOS 26.0, watchOS 26.0, tvOS 26.0, macCatalyst 26.0, visionOS 26.0, *) {
         switch H.self {
         case is SHA3_256.Type: return "a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a"
         case is SHA3_384.Type: return "0c63a75b845e4f7d01107d852e4c2485c51a50aaaa94fc61995e71bbee983a2ac3713831264adb47fb6bd1e058d5f004"
@@ -53,7 +53,7 @@ func nullTestVectorForAlgorithm<H: HashFunction>(hashFunction: H.Type) throws ->
 func testVectorForAlgorithm<H: HashFunction>(hashFunction: H.Type) throws -> String {
 #if !CRYPTOKIT_IN_SEP
 #if canImport(CryptoKit, _version: 324.0.4)
-    if #available(iOS 19.0, macOS 16.0, watchOS 12.0, tvOS 19.0, macCatalyst 19.0, visionOS 2.0, *) {
+    if #available(iOS 26.0, macOS 26.0, watchOS 26.0, tvOS 26.0, macCatalyst 26.0, visionOS 26.0, *) {
         switch H.self {
         case is SHA3_256.Type: return "916f6061fe879741ca6469b43971dfdb28b1a32dc36cb3254e812be27aad1d18"
         case is SHA3_384.Type: return "79407d3b5916b59c3e30b09822974791c313fb9ecc849e406f23592d04f625dc8c709b98b43b3852b337216179aa7fc7"
@@ -118,7 +118,7 @@ class DigestsTests: XCTestCase {
         try orFail { try testHashFunction(hf: SHA512.self) }
 #if !CRYPTOKIT_IN_SEP
 #if canImport(CryptoKit, _version: 324.0.4)
-        if #available(iOS 19.0, macOS 16.0, watchOS 12.0, tvOS 19.0, macCatalyst 19.0, visionOS 2.0, *) {
+        if #available(iOS 26.0, macOS 26.0, watchOS 26.0, tvOS 26.0, macCatalyst 26.0, visionOS 26.0, *) {
             try orFail { try testHashFunction(hf: SHA3_256.self) }
             try orFail { try testHashFunction(hf: SHA3_384.self) }
             try orFail { try testHashFunction(hf: SHA3_512.self) }
@@ -149,7 +149,7 @@ class DigestsTests: XCTestCase {
         try orFail { try testHashFunctionImplementsCoW(hf: SHA512.self) }
 #if !CRYPTOKIT_IN_SEP
 #if canImport(CryptoKit, _version: 324.0.4)
-        if #available(iOS 19.0, macOS 16.0, watchOS 12.0, tvOS 19.0, macCatalyst 19.0, visionOS 2.0, *) {
+        if #available(iOS 26.0, macOS 26.0, watchOS 26.0, tvOS 26.0, macCatalyst 26.0, visionOS 26.0, *) {
             try orFail { try testHashFunctionImplementsCoW(hf: SHA3_256.self) }
             try orFail { try testHashFunctionImplementsCoW(hf: SHA3_384.self) }
             try orFail { try testHashFunctionImplementsCoW(hf: SHA3_512.self) }
@@ -168,7 +168,7 @@ class DigestsTests: XCTestCase {
 
 #if !CRYPTOKIT_IN_SEP
 #if canImport(CryptoKit, _version: 324.0.4)
-        if #available(iOS 19.0, macOS 16.0, watchOS 12.0, tvOS 19.0, macCatalyst 19.0, visionOS 2.0, *) {
+        if #available(iOS 26.0, macOS 26.0, watchOS 26.0, tvOS 26.0, macCatalyst 26.0, visionOS 26.0, *) {
             XCTAssertEqual(SHA3_256.blockByteCount, 136)
             XCTAssertEqual(SHA3_384.blockByteCount, 104)
             XCTAssertEqual(SHA3_512.blockByteCount, 72)
