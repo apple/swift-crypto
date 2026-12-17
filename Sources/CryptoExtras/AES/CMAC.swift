@@ -139,11 +139,11 @@ extension AES.CMAC {
 
         init(key: SymmetricKey, outputSize: Int) {
             self.key = key
-            self.context = CCryptoBoringSSL_CMAC_CTX_new()
+            self.context = CMAC_CTX_new()
             self.outputSize = outputSize
 
             let rc = self.key.withUnsafeBytes { keyPtr in
-                CCryptoBoringSSL_CMAC_Init(
+                CMAC_Init(
                     self.context,
                     keyPtr.baseAddress,
                     keyPtr.count,
@@ -156,9 +156,9 @@ extension AES.CMAC {
 
         init(copying other: Backing) {
             self.key = other.key
-            self.context = CCryptoBoringSSL_CMAC_CTX_new()
+            self.context = CMAC_CTX_new()
             self.outputSize = other.outputSize
-            let rc = CCryptoBoringSSL_CMAC_CTX_copy(self.context, other.context)
+            let rc = CMAC_CTX_copy(self.context, other.context)
             precondition(rc == 1)
 
             // Ensure we don't lose `other` at this time.
@@ -166,11 +166,11 @@ extension AES.CMAC {
         }
 
         deinit {
-            CCryptoBoringSSL_CMAC_CTX_free(self.context)
+            CMAC_CTX_free(self.context)
         }
 
         func update(_ bytes: UnsafeRawBufferPointer) {
-            let rc = CCryptoBoringSSL_CMAC_Update(self.context, bytes.baseAddress, bytes.count)
+            let rc = CMAC_Update(self.context, bytes.baseAddress, bytes.count)
             precondition(rc == 1)
         }
 
@@ -178,7 +178,7 @@ extension AES.CMAC {
             let bytes = withUnsafeTemporaryAllocation(byteCount: 16, alignment: 1) { bytes in
                 precondition(bytes.count >= 16)
                 var count = 16
-                let rc = CCryptoBoringSSL_CMAC_Final(self.context, bytes.baseAddress, &count)
+                let rc = CMAC_Final(self.context, bytes.baseAddress, &count)
                 precondition(count == 16)
                 precondition(rc == 1)
 
@@ -194,11 +194,11 @@ extension SymmetricKey {
     fileprivate var aesEVP: OpaquePointer {
         switch self.bitCount {
         case 128:
-            CCryptoBoringSSL_EVP_aes_128_cbc()
+            EVP_aes_128_cbc()
         case 192:
-            CCryptoBoringSSL_EVP_aes_192_cbc()
+            EVP_aes_192_cbc()
         case 256:
-            CCryptoBoringSSL_EVP_aes_256_cbc()
+            EVP_aes_256_cbc()
         default:
             fatalError("Should be unreachable")
         }

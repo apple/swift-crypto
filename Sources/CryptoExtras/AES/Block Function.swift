@@ -100,15 +100,15 @@ extension AES {
             var key = AES_KEY()
 
             if permutation == .forward {
-                let rc = CCryptoBoringSSL_AES_set_encrypt_key(keyPtr.baseAddress, UInt32(keyPtr.count * 8), &key)
+                let rc = AES_set_encrypt_key(keyPtr.baseAddress, UInt32(keyPtr.count * 8), &key)
                 precondition(rc == 0)
 
-                CCryptoBoringSSL_AES_encrypt(payload.baseAddress, payload.baseAddress, &key)
+                AES_encrypt(payload.baseAddress, payload.baseAddress, &key)
             } else {
-                let rc = CCryptoBoringSSL_AES_set_decrypt_key(keyPtr.baseAddress, UInt32(keyPtr.count * 8), &key)
+                let rc = AES_set_decrypt_key(keyPtr.baseAddress, UInt32(keyPtr.count * 8), &key)
                 precondition(rc == 0)
 
-                CCryptoBoringSSL_AES_decrypt(payload.baseAddress, payload.baseAddress, &key)
+                AES_decrypt(payload.baseAddress, payload.baseAddress, &key)
             }
         }
     }

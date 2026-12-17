@@ -19,4 +19,7 @@
 #include <CCryptoBoringSSL_pem.h>
 #include <CCryptoBoringSSL_x509.h>
 
+#include "internal.h"
+
+
 IMPLEMENT_PEM_rw(X509, X509, PEM_STRING_X509, X509)

@@ -92,7 +92,7 @@ extension Curve25519.Signing.PublicKey {
         precondition(signaturePointer.count == Curve25519.Signing.PublicKey.signatureByteCount)
         precondition(self.keyBytes.count == 32)
         let rc: CInt = self.keyBytes.withUnsafeBytes { keyBytesPtr in
-            CCryptoBoringSSL_ED25519_verify(
+            ED25519_verify(
                 dataPointer.baseAddress,
                 dataPointer.count,
                 signaturePointer.baseAddress,
@@ -131,7 +131,7 @@ extension Curve25519.Signing.PrivateKey {
                 precondition(signaturePointer.count == Curve25519.Signing.PublicKey.signatureByteCount)
                 precondition(keyPointer.count == ED25519_PRIVATE_KEY_LEN)
 
-                return CCryptoBoringSSL_ED25519_sign(
+                return ED25519_sign(
                     signaturePointer.baseAddress,
                     dataPointer.baseAddress,
                     dataPointer.count,

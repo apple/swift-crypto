@@ -12,19 +12,27 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <stdint.h>
+
 #include <CCryptoBoringSSL_asn1.h>
 #include <CCryptoBoringSSL_cipher.h>
 #include <CCryptoBoringSSL_evp.h>
 #include <CCryptoBoringSSL_obj.h>
 #include <CCryptoBoringSSL_x509.h>
 
+#include "../internal.h"
 #include "internal.h"
 
 
-long X509_get_version(const X509 *x509) { return x509->version; }
+using namespace bssl;
+
+long X509_get_version(const X509 *x509) {
+  const auto *impl = FromOpaque(x509);
+  return impl->version;
+}
 
 int X509_set_version(X509 *x, long version) {
-  if (x == NULL) {
+  if (x == nullptr) {
     return 0;
   }
 
@@ -33,7 +41,8 @@ int X509_set_version(X509 *x, long version) {
     return 0;
   }
 
-  x->version = static_cast<uint8_t>(version);
+  auto *impl = FromOpaque(x);
+  impl->version = static_cast<uint8_t>(version);
   return 1;
 }
 
@@ -43,99 +52,115 @@ int X509_set_serialNumber(X509 *x, const ASN1_INTEGER *serial) {
     return 0;
   }
 
-  return ASN1_STRING_copy(&x->serialNumber, serial);
+  auto *impl = FromOpaque(x);
+  return ASN1_STRING_copy(impl->serialNumber.get(), serial);
 }
 
-int X509_set_issuer_name(X509 *x, X509_NAME *name) {
-  if (x == NULL) {
+int X509_set_issuer_name(X509 *x, const X509_NAME *name) {
+  if (x == nullptr) {
     return 0;
   }
-  return (X509_NAME_set(&x->issuer, name));
+  auto *impl = FromOpaque(x);
+  return x509_name_copy(&impl->issuer, name);
 }
 
-int X509_set_subject_name(X509 *x, X509_NAME *name) {
-  if (x == NULL) {
+int X509_set_subject_name(X509 *x, const X509_NAME *name) {
+  if (x == nullptr) {
     return 0;
   }
-  return (X509_NAME_set(&x->subject, name));
+  auto *impl = FromOpaque(x);
+  return x509_name_copy(&impl->subject, name);
 }
 
 int X509_set1_notBefore(X509 *x, const ASN1_TIME *tm) {
-  // TODO(crbug.com/42290309): Check that |tm->type| is correct.
-  return ASN1_STRING_copy(&x->notBefore, tm);
+  // TODO(crbug.com/42290309): Check that `tm->type` is correct.
+  auto *impl = FromOpaque(x);
+  return ASN1_STRING_copy(impl->notBefore.get(), tm);
 }
 
 int X509_set_notBefore(X509 *x, const ASN1_TIME *tm) {
   return X509_set1_notBefore(x, tm);
 }
 
-const ASN1_TIME *X509_get0_notBefore(const X509 *x) { return &x->notBefore; }
+const ASN1_TIME *X509_get0_notBefore(const X509 *x) {
+  auto *impl = FromOpaque(x);
+  return impl->notBefore.get();
+}
 
 ASN1_TIME *X509_getm_notBefore(X509 *x) {
-  // Note this function takes a const |X509| pointer in OpenSSL. We require
-  // non-const as this allows mutating |x|. If it comes up for compatibility,
+  // Note this function takes a const `X509` pointer in OpenSSL. We require
+  // non-const as this allows mutating `x`. If it comes up for compatibility,
   // we can relax this.
-  return &x->notBefore;
+  auto *impl = FromOpaque(x);
+  return impl->notBefore.get();
 }
 
 ASN1_TIME *X509_get_notBefore(const X509 *x509) {
-  // In OpenSSL, this function is an alias for |X509_getm_notBefore|, but our
-  // |X509_getm_notBefore| is const-correct. |X509_get_notBefore| was
+  // In OpenSSL, this function is an alias for `X509_getm_notBefore`, but our
+  // `X509_getm_notBefore` is const-correct. `X509_get_notBefore` was
   // originally a macro, so it needs to capture both get0 and getm use cases.
-  return const_cast<ASN1_TIME *>(&x509->notBefore);
+  const auto *impl = FromOpaque(x509);
+  return const_cast<ASN1_TIME *>(impl->notBefore.get());
 }
 
 int X509_set1_notAfter(X509 *x, const ASN1_TIME *tm) {
-  // TODO(crbug.com/42290309): Check that |tm->type| is correct.
-  return ASN1_STRING_copy(&x->notAfter, tm);
+  // TODO(crbug.com/42290309): Check that `tm->type` is correct.
+  auto *impl = FromOpaque(x);
+  return ASN1_STRING_copy(impl->notAfter.get(), tm);
 }
 
 int X509_set_notAfter(X509 *x, const ASN1_TIME *tm) {
   return X509_set1_notAfter(x, tm);
 }
 
-const ASN1_TIME *X509_get0_notAfter(const X509 *x) { return &x->notAfter; }
+const ASN1_TIME *X509_get0_notAfter(const X509 *x) {
+  return FromOpaque(x)->notAfter.get();
+}
 
 ASN1_TIME *X509_getm_notAfter(X509 *x) {
-  // Note this function takes a const |X509| pointer in OpenSSL. We require
-  // non-const as this allows mutating |x|. If it comes up for compatibility,
+  // Note this function takes a const `X509` pointer in OpenSSL. We require
+  // non-const as this allows mutating `x`. If it comes up for compatibility,
   // we can relax this.
-  return &x->notAfter;
+  return FromOpaque(x)->notAfter.get();
 }
 
 ASN1_TIME *X509_get_notAfter(const X509 *x509) {
-  // In OpenSSL, this function is an alias for |X509_getm_notAfter|, but our
-  // |X509_getm_notAfter| is const-correct. |X509_get_notAfter| was
+  // In OpenSSL, this function is an alias for `X509_getm_notAfter`, but our
+  // `X509_getm_notAfter` is const-correct. `X509_get_notAfter` was
   // originally a macro, so it needs to capture both get0 and getm use cases.
-  return const_cast<ASN1_TIME *>(&x509->notAfter);
-  }
+  const auto *impl = FromOpaque(x509);
+  return const_cast<ASN1_TIME *>(impl->notAfter.get());
+}
 
 void X509_get0_uids(const X509 *x509, const ASN1_BIT_STRING **out_issuer_uid,
                     const ASN1_BIT_STRING **out_subject_uid) {
-  if (out_issuer_uid != NULL) {
-    *out_issuer_uid = x509->issuerUID;
+  const auto *impl = FromOpaque(x509);
+  if (out_issuer_uid != nullptr) {
+    *out_issuer_uid = impl->issuerUID.get();
   }
-  if (out_subject_uid != NULL) {
-    *out_subject_uid = x509->subjectUID;
+  if (out_subject_uid != nullptr) {
+    *out_subject_uid = impl->subjectUID.get();
   }
 }
 
-int X509_set_pubkey(X509 *x, EVP_PKEY *pkey) {
+int X509_set_pubkey(X509 *x, const EVP_PKEY *pkey) {
   if (x == nullptr) {
     return 0;
   }
-  return x509_pubkey_set1(&x->key, pkey);
+  auto *impl = FromOpaque(x);
+  return x509_pubkey_set1(&impl->key, pkey);
 }
 
 const STACK_OF(X509_EXTENSION) *X509_get0_extensions(const X509 *x) {
-  return x->extensions;
+  return FromOpaque(x)->extensions;
 }
 
 const X509_ALGOR *X509_get0_tbs_sigalg(const X509 *x) {
-  return &x->tbs_sig_alg;
+  return FromOpaque(x)->tbs_sig_alg.get();
 }
 
 X509_PUBKEY *X509_get_X509_PUBKEY(const X509 *x509) {
   // This function is not const-correct for OpenSSL compatibility.
-  return const_cast<X509_PUBKEY *>(&x509->key);
+  const auto *impl = FromOpaque(x509);
+  return const_cast<X509Pubkey *>(&impl->key);
 }

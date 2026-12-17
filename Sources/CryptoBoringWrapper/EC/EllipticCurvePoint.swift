@@ -271,7 +271,7 @@ extension EllipticCurvePoint {
 
         fileprivate init(copying pointer: OpaquePointer, on group: BoringSSLEllipticCurveGroup) throws {
             self._basePoint = try group.withUnsafeGroupPointer { groupPtr in
-                guard let pointPtr = CCryptoBoringSSL_EC_POINT_dup(pointer, groupPtr) else {
+                guard let pointPtr = EC_POINT_dup(pointer, groupPtr) else {
                     throw CryptoBoringWrapperError.internalBoringSSLError()
                 }
                 return pointPtr
@@ -289,7 +289,7 @@ extension EllipticCurvePoint {
 
         fileprivate init(_pointAtInfinityOn group: BoringSSLEllipticCurveGroup) throws {
             self._basePoint = try group.withUnsafeGroupPointer { groupPtr in
-                guard let pointPtr = CCryptoBoringSSL_EC_POINT_new(groupPtr) else {
+                guard let pointPtr = EC_POINT_new(groupPtr) else {
                     throw CryptoBoringWrapperError.internalBoringSSLError()
                 }
                 return pointPtr
@@ -298,8 +298,8 @@ extension EllipticCurvePoint {
 
         fileprivate init(_generatorOf groupPtr: OpaquePointer) throws {
             guard
-                let generatorPtr = CCryptoBoringSSL_EC_GROUP_get0_generator(groupPtr),
-                let pointPtr = CCryptoBoringSSL_EC_POINT_dup(generatorPtr, groupPtr)
+                let generatorPtr = EC_GROUP_get0_generator(groupPtr),
+                let pointPtr = EC_POINT_dup(generatorPtr, groupPtr)
             else {
                 throw CryptoBoringWrapperError.internalBoringSSLError()
             }
@@ -315,7 +315,7 @@ extension EllipticCurvePoint {
             try group.withUnsafeGroupPointer { groupPtr in
                 try scalar.withUnsafeBignumPointer { scalarPtr in
                     guard
-                        CCryptoBoringSSL_EC_POINT_mul(groupPtr, self._basePoint, scalarPtr, nil, nil, context?.bnCtx)
+                        EC_POINT_mul(groupPtr, self._basePoint, scalarPtr, nil, nil, context?.bnCtx)
                             == 1
                     else {
                         throw CryptoBoringWrapperError.internalBoringSSLError()
@@ -325,7 +325,7 @@ extension EllipticCurvePoint {
         }
 
         deinit {
-            CCryptoBoringSSL_EC_POINT_free(self._basePoint)
+            EC_POINT_free(self._basePoint)
         }
 
         fileprivate func multiply(
@@ -337,7 +337,7 @@ extension EllipticCurvePoint {
                 try rhs.withUnsafeBignumPointer { rhsPtr in
                     try group.withUnsafeGroupPointer { groupPtr in
                         guard
-                            CCryptoBoringSSL_EC_POINT_mul(groupPtr, selfPtr, nil, selfPtr, rhsPtr, context?.bnCtx) != 0
+                            EC_POINT_mul(groupPtr, selfPtr, nil, selfPtr, rhsPtr, context?.bnCtx) != 0
                         else {
                             throw CryptoBoringWrapperError.internalBoringSSLError()
                         }
@@ -354,7 +354,7 @@ extension EllipticCurvePoint {
             try self.withPointPointer { selfPtr in
                 try group.withUnsafeGroupPointer { groupPtr in
                     try rhs.withPointPointer { rhsPtr in
-                        guard CCryptoBoringSSL_EC_POINT_add(groupPtr, selfPtr, selfPtr, rhsPtr, context?.bnCtx) != 0
+                        guard EC_POINT_add(groupPtr, selfPtr, selfPtr, rhsPtr, context?.bnCtx) != 0
                         else {
                             throw CryptoBoringWrapperError.internalBoringSSLError()
                         }
@@ -367,7 +367,7 @@ extension EllipticCurvePoint {
         {
             try self.withPointPointer { selfPtr in
                 try group.withUnsafeGroupPointer { groupPtr in
-                    guard CCryptoBoringSSL_EC_POINT_invert(groupPtr, selfPtr, context?.bnCtx) != 0 else {
+                    guard EC_POINT_invert(groupPtr, selfPtr, context?.bnCtx) != 0 else {
                         throw CryptoBoringWrapperError.internalBoringSSLError()
                     }
                 }
@@ -386,7 +386,7 @@ extension EllipticCurvePoint {
                         let rc: CInt
                         switch group.curveName {
                         case .p256:
-                            rc = CCryptoBoringSSL_EC_hash_to_curve_p256_xmd_sha256_sswu(
+                            rc = EC_hash_to_curve_p256_xmd_sha256_sswu(
                                 groupPtr,
                                 self._basePoint,
                                 dstPtr.baseAddress,
@@ -395,7 +395,7 @@ extension EllipticCurvePoint {
                                 msgPtr.count
                             )
                         case .p384:
-                            rc = CCryptoBoringSSL_EC_hash_to_curve_p384_xmd_sha384_sswu(
+                            rc = EC_hash_to_curve_p384_xmd_sha384_sswu(
                                 groupPtr,
                                 self._basePoint,
                                 dstPtr.baseAddress,
@@ -421,13 +421,13 @@ extension EllipticCurvePoint {
             self.withPointPointer { selfPtr in
                 group.withUnsafeGroupPointer { groupPtr in
                     rhs.withPointPointer { rhsPtr in
-                        switch CCryptoBoringSSL_EC_POINT_cmp(groupPtr, selfPtr, rhsPtr, context?.bnCtx) {
+                        switch EC_POINT_cmp(groupPtr, selfPtr, rhsPtr, context?.bnCtx) {
                         case 0: return true
                         case 1: return false
                         default:
                             // EC_POINT_cmp returns an error when comparing points on different groups.
                             // We treat that as not equal, so we'll just clear the error and return false.
-                            CCryptoBoringSSL_ERR_clear_error()
+                            ERR_clear_error()
                             return false
                         }
                     }
@@ -444,7 +444,7 @@ extension EllipticCurvePoint {
             guard
                 group.withUnsafeGroupPointer({ groupPtr in
                     bytes.withUnsafeBytes { dataPtr in
-                        CCryptoBoringSSL_EC_POINT_oct2point(
+                        EC_POINT_oct2point(
                             groupPtr,
                             self._basePoint,
                             dataPtr.baseAddress,
@@ -464,7 +464,7 @@ extension EllipticCurvePoint {
             context: FiniteFieldArithmeticContext? = nil
         ) throws -> Int {
             let numBytesNeeded = group.withUnsafeGroupPointer { groupPtr in
-                CCryptoBoringSSL_EC_POINT_point2oct(
+                EC_POINT_point2oct(
                     groupPtr,
                     self._basePoint,
                     compressed ? POINT_CONVERSION_COMPRESSED : POINT_CONVERSION_UNCOMPRESSED,
@@ -494,7 +494,7 @@ extension EllipticCurvePoint {
 
             let numBytesWritten = group.withUnsafeGroupPointer { groupPtr in
                 buf.withUnsafeMutableBytes { bufPtr in
-                    CCryptoBoringSSL_EC_POINT_point2oct(
+                    EC_POINT_point2oct(
                         groupPtr,
                         self._basePoint,
                         compressed ? POINT_CONVERSION_COMPRESSED : POINT_CONVERSION_UNCOMPRESSED,
@@ -534,7 +534,7 @@ extension EllipticCurvePoint.Backing {
             try y.withUnsafeMutableBignumPointer { yPtr in
                 try group.withUnsafeGroupPointer { groupPtr in
                     guard
-                        CCryptoBoringSSL_EC_POINT_get_affine_coordinates_GFp(
+                        EC_POINT_get_affine_coordinates_GFp(
                             groupPtr,
                             self._basePoint,
                             xPtr,

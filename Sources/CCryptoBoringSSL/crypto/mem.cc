@@ -36,6 +36,8 @@
 #include "internal.h"
 
 
+using namespace bssl;
+
 #define OPENSSL_MALLOC_PREFIX 8
 static_assert(OPENSSL_MALLOC_PREFIX >= sizeof(size_t), "size_t too large");
 
@@ -63,27 +65,38 @@ static void __asan_unpoison_memory_region(const void *addr, size_t size) {}
   }
 #else
 #define WEAK_SYMBOL_FUNC(rettype, name, args) \
-  static rettype(*const name) args = NULL;
+  static rettype(*const name) args = nullptr;
 #endif
 
 #if defined(BORINGSSL_DETECT_SDALLOCX)
-// sdallocx is a sized |free| function. By passing the size (which we happen to
+// sdallocx is a sized `free` function. By passing the size (which we happen to
 // always know in BoringSSL), the malloc implementation can save work. We cannot
-// depend on |sdallocx| being available, however, so it's a weak symbol.
+// depend on `sdallocx` being available, however, so it's a weak symbol.
 //
-// This mechanism is kept opt-in because it assumes that, when |sdallocx| is
-// defined, it is part of the same allocator as |malloc|. This is usually true
-// but may break if |malloc| does not implement |sdallocx|, but some other
-// allocator with |sdallocx| is imported which does.
+// This mechanism is kept opt-in because it assumes that, when `sdallocx` is
+// defined, it is part of the same allocator as `malloc`. This is usually true
+// but may break if `malloc` does not implement `sdallocx`, but some other
+// allocator with `sdallocx` is imported which does.
 WEAK_SYMBOL_FUNC(void, sdallocx, (void *ptr, size_t size, int flags))
 #else
-static void (*const sdallocx)(void *ptr, size_t size, int flags) = NULL;
+static void (*const sdallocx)(void *ptr, size_t size, int flags) = nullptr;
 #endif
 
 // The following three functions can be defined to override default heap
 // allocation and freeing. If defined, it is the responsibility of
-// |OPENSSL_memory_free| to zero out the memory before returning it to the
-// system. |OPENSSL_memory_free| will not be passed NULL pointers.
+// `OPENSSL_memory_free` to zero out the memory before returning it to the
+// system. `OPENSSL_memory_free` will not be passed NULL pointers.
+//
+// Because `OPENSSL_malloc` and related functions carry `OPENSSL_ATTR_MALLOC`,
+// any non-NULL pointer returned by `OPENSSL_memory_alloc` or by a custom
+// `OPENSSL_malloc` override must be disjoint from every other live allocation.
+// Its contents are treated as uninitialized. Zero-size allocations must return
+// a unique pointer distinct from all other live allocations so that it can be
+// passed to `OPENSSL_memory_free` or `OPENSSL_free`, but never a shared
+// non-NULL sentinel value.
+//
+// See https://gcc.gnu.org/onlinedocs/gcc/Common-Attributes.html#index-malloc
+// for more details on the `malloc` protocol.
 //
 // WARNING: These functions are called on every allocation and free in
 // BoringSSL across the entire process. They may be called by any code in the
@@ -103,25 +116,24 @@ WEAK_SYMBOL_FUNC(void, OPENSSL_memory_free, (void *ptr))
 WEAK_SYMBOL_FUNC(size_t, OPENSSL_memory_get_size, (void *ptr))
 
 #if defined(BORINGSSL_MALLOC_FAILURE_TESTING)
-static CRYPTO_MUTEX malloc_failure_lock = CRYPTO_MUTEX_INIT;
+static StaticMutex malloc_failure_lock;
 static uint64_t current_malloc_count = 0;
 static uint64_t malloc_number_to_fail = 0;
 static int malloc_failure_enabled = 0, break_on_malloc_fail = 0,
            any_malloc_failed = 0, disable_malloc_failures = 0;
 
-static void malloc_exit_handler(void) {
-  CRYPTO_MUTEX_lock_read(&malloc_failure_lock);
+static void malloc_exit_handler() {
+  MutexReadLock lock(&malloc_failure_lock);
   if (any_malloc_failed) {
     // Signal to the test driver that some allocation failed, so it knows to
     // increment the counter and continue.
     _exit(88);
   }
-  CRYPTO_MUTEX_unlock_read(&malloc_failure_lock);
 }
 
-static void init_malloc_failure(void) {
+static void init_malloc_failure() {
   const char *env = getenv("MALLOC_NUMBER_TO_FAIL");
-  if (env != NULL && env[0] != 0) {
+  if (env != nullptr && env[0] != 0) {
     char *endptr;
     malloc_number_to_fail = strtoull(env, &endptr, 10);
     if (*endptr == 0) {
@@ -129,7 +141,7 @@ static void init_malloc_failure(void) {
       atexit(malloc_exit_handler);
     }
   }
-  break_on_malloc_fail = getenv("MALLOC_BREAK_ON_FAIL") != NULL;
+  break_on_malloc_fail = getenv("MALLOC_BREAK_ON_FAIL") != nullptr;
 }
 
 // should_fail_allocation returns one if the current allocation should fail and
@@ -143,11 +155,11 @@ static int should_fail_allocation() {
 
   // We lock just so multi-threaded tests are still correct, but we won't test
   // every malloc exhaustively.
-  CRYPTO_MUTEX_lock_write(&malloc_failure_lock);
+  malloc_failure_lock.LockWrite();
   int should_fail = current_malloc_count == malloc_number_to_fail;
   current_malloc_count++;
   any_malloc_failed = any_malloc_failed || should_fail;
-  CRYPTO_MUTEX_unlock_write(&malloc_failure_lock);
+  malloc_failure_lock.UnlockWrite();
 
   if (should_fail && break_on_malloc_fail) {
     raise(SIGTRAP);
@@ -158,28 +170,25 @@ static int should_fail_allocation() {
   return should_fail;
 }
 
-void OPENSSL_reset_malloc_counter_for_testing(void) {
-  CRYPTO_MUTEX_lock_write(&malloc_failure_lock);
+void bssl::OPENSSL_reset_malloc_counter_for_testing() {
+  MutexWriteLock lock(&malloc_failure_lock);
   current_malloc_count = 0;
-  CRYPTO_MUTEX_unlock_write(&malloc_failure_lock);
 }
 
-void OPENSSL_disable_malloc_failures_for_testing(void) {
-  CRYPTO_MUTEX_lock_write(&malloc_failure_lock);
+void bssl::OPENSSL_disable_malloc_failures_for_testing() {
+  MutexWriteLock lock(&malloc_failure_lock);
   BSSL_CHECK(!disable_malloc_failures);
   disable_malloc_failures = 1;
-  CRYPTO_MUTEX_unlock_write(&malloc_failure_lock);
 }
 
-void OPENSSL_enable_malloc_failures_for_testing(void) {
-  CRYPTO_MUTEX_lock_write(&malloc_failure_lock);
+void bssl::OPENSSL_enable_malloc_failures_for_testing() {
+  MutexWriteLock lock(&malloc_failure_lock);
   BSSL_CHECK(disable_malloc_failures);
   disable_malloc_failures = 0;
-  CRYPTO_MUTEX_unlock_write(&malloc_failure_lock);
 }
 
 #else
-static int should_fail_allocation(void) { return 0; }
+static int should_fail_allocation() { return 0; }
 #endif
 
 void *OPENSSL_malloc(size_t size) {
@@ -188,11 +197,11 @@ void *OPENSSL_malloc(size_t size) {
     goto err;
   }
 
-  if (OPENSSL_memory_alloc != NULL) {
-    assert(OPENSSL_memory_free != NULL);
-    assert(OPENSSL_memory_get_size != NULL);
+  if (OPENSSL_memory_alloc != nullptr) {
+    assert(OPENSSL_memory_free != nullptr);
+    assert(OPENSSL_memory_get_size != nullptr);
     void *ptr2 = OPENSSL_memory_alloc(size);
-    if (ptr2 == NULL && size != 0) {
+    if (ptr2 == nullptr && size != 0) {
       goto err;
     }
     return ptr2;
@@ -203,7 +212,7 @@ void *OPENSSL_malloc(size_t size) {
   }
 
   ptr = malloc(size + OPENSSL_MALLOC_PREFIX);
-  if (ptr == NULL) {
+  if (ptr == nullptr) {
     goto err;
   }
 
@@ -215,12 +224,12 @@ void *OPENSSL_malloc(size_t size) {
 err:
   // This only works because ERR does not call OPENSSL_malloc.
   OPENSSL_PUT_ERROR(CRYPTO, ERR_R_MALLOC_FAILURE);
-  return NULL;
+  return nullptr;
 }
 
 void *OPENSSL_zalloc(size_t size) {
   void *ret = OPENSSL_malloc(size);
-  if (ret != NULL) {
+  if (ret != nullptr) {
     OPENSSL_memset(ret, 0, size);
   }
   return ret;
@@ -229,18 +238,18 @@ void *OPENSSL_zalloc(size_t size) {
 void *OPENSSL_calloc(size_t num, size_t size) {
   if (size != 0 && num > SIZE_MAX / size) {
     OPENSSL_PUT_ERROR(CRYPTO, ERR_R_OVERFLOW);
-    return NULL;
+    return nullptr;
   }
 
   return OPENSSL_zalloc(num * size);
 }
 
 void OPENSSL_free(void *orig_ptr) {
-  if (orig_ptr == NULL) {
+  if (orig_ptr == nullptr) {
     return;
   }
 
-  if (OPENSSL_memory_free != NULL) {
+  if (OPENSSL_memory_free != nullptr) {
     OPENSSL_memory_free(orig_ptr);
     return;
   }
@@ -265,12 +274,12 @@ void OPENSSL_free(void *orig_ptr) {
 }
 
 void *OPENSSL_realloc(void *orig_ptr, size_t new_size) {
-  if (orig_ptr == NULL) {
+  if (orig_ptr == nullptr) {
     return OPENSSL_malloc(new_size);
   }
 
   size_t old_size;
-  if (OPENSSL_memory_get_size != NULL) {
+  if (OPENSSL_memory_get_size != nullptr) {
     old_size = OPENSSL_memory_get_size(orig_ptr);
   } else {
     void *ptr = ((uint8_t *)orig_ptr) - OPENSSL_MALLOC_PREFIX;
@@ -280,8 +289,8 @@ void *OPENSSL_realloc(void *orig_ptr, size_t new_size) {
   }
 
   void *ret = OPENSSL_malloc(new_size);
-  if (ret == NULL) {
-    return NULL;
+  if (ret == nullptr) {
+    return nullptr;
   }
 
   size_t to_copy = new_size;
@@ -300,23 +309,20 @@ void OPENSSL_cleanse(void *ptr, size_t len) {
   SecureZeroMemory(ptr, len);
 #else
   OPENSSL_memset(ptr, 0, len);
-
-#if !defined(OPENSSL_NO_ASM)
-  /* As best as we can tell, this is sufficient to break any optimisations that
-     might try to eliminate "superfluous" memsets. If there's an easy way to
-     detect memset_s, it would be better to use that. */
+  // As best as we can tell, this is sufficient to break any optimisations that
+  // might try to eliminate "superfluous" memsets. If there's an easy way to
+  // detect memset_s, it would be better to use that.
   __asm__ __volatile__("" : : "r"(ptr) : "memory");
 #endif
-#endif  // !OPENSSL_NO_ASM
 }
 
 void OPENSSL_clear_free(void *ptr, size_t unused) { OPENSSL_free(ptr); }
 
 int CRYPTO_secure_malloc_init(size_t size, size_t min_size) { return 0; }
 
-int CRYPTO_secure_malloc_initialized(void) { return 0; }
+int CRYPTO_secure_malloc_initialized() { return 0; }
 
-size_t CRYPTO_secure_used(void) { return 0; }
+size_t CRYPTO_secure_used() { return 0; }
 
 void *OPENSSL_secure_malloc(size_t size) { return OPENSSL_malloc(size); }
 
@@ -365,8 +371,8 @@ size_t OPENSSL_strnlen(const char *s, size_t len) {
 }
 
 char *OPENSSL_strdup(const char *s) {
-  if (s == NULL) {
-    return NULL;
+  if (s == nullptr) {
+    return nullptr;
   }
   // Copy the NUL terminator.
   return reinterpret_cast<char *>(OPENSSL_memdup(s, strlen(s) + 1));
@@ -456,17 +462,18 @@ int BIO_vsnprintf(char *buf, size_t n, const char *format, va_list args) {
   return vsnprintf(buf, n, format, args);
 }
 
-int OPENSSL_vasprintf_internal(char **str, const char *format, va_list args,
-                               int system_malloc) {
+int bssl::OPENSSL_vasprintf_internal(char **str, const char *format,
+                                     va_list args, int system_malloc) {
   void *(*allocate)(size_t) = system_malloc ? malloc : OPENSSL_malloc;
   void (*deallocate)(void *) = system_malloc ? free : OPENSSL_free;
   void *(*reallocate)(void *, size_t) =
       system_malloc ? realloc : OPENSSL_realloc;
-  char *candidate = NULL;
+  char *candidate = nullptr;
   size_t candidate_len = 64;  // TODO(bbe) what's the best initial size?
   int ret;
 
-  if ((candidate = reinterpret_cast<char *>(allocate(candidate_len))) == NULL) {
+  if ((candidate = reinterpret_cast<char *>(allocate(candidate_len))) ==
+      nullptr) {
     goto err;
   }
   va_list args_copy;
@@ -482,7 +489,7 @@ int OPENSSL_vasprintf_internal(char **str, const char *format, va_list args,
 
     candidate_len = (size_t)ret + 1;
     if ((tmp = reinterpret_cast<char *>(
-             reallocate(candidate, candidate_len))) == NULL) {
+             reallocate(candidate, candidate_len))) == nullptr) {
       goto err;
     }
     candidate = tmp;
@@ -497,7 +504,7 @@ int OPENSSL_vasprintf_internal(char **str, const char *format, va_list args,
 
 err:
   deallocate(candidate);
-  *str = NULL;
+  *str = nullptr;
   errno = ENOMEM;
   return -1;
 }
@@ -521,11 +528,11 @@ char *OPENSSL_strndup(const char *str, size_t size) {
   if (alloc_size < size) {
     // overflow
     OPENSSL_PUT_ERROR(CRYPTO, ERR_R_MALLOC_FAILURE);
-    return NULL;
+    return nullptr;
   }
   char *ret = reinterpret_cast<char *>(OPENSSL_malloc(alloc_size));
-  if (ret == NULL) {
-    return NULL;
+  if (ret == nullptr) {
+    return nullptr;
   }
 
   OPENSSL_memcpy(ret, str, size);
@@ -558,12 +565,12 @@ size_t OPENSSL_strlcat(char *dst, const char *src, size_t dst_size) {
 
 void *OPENSSL_memdup(const void *data, size_t size) {
   if (size == 0) {
-    return NULL;
+    return nullptr;
   }
 
   void *ret = OPENSSL_malloc(size);
-  if (ret == NULL) {
-    return NULL;
+  if (ret == nullptr) {
+    return nullptr;
   }
 
   OPENSSL_memcpy(ret, data, size);

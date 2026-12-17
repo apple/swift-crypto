@@ -34,7 +34,7 @@ enum BoringSSLAESWRAPImpl {
         let rc = try key.withUnsafeAESKEY(mode: .encrypting) { aesKey in
             output.withUnsafeMutableBytes { outputPtr -> CInt in
                 keyToWrap.withUnsafeBytes { keyToWrapPtr -> CInt in
-                    CCryptoBoringSSL_AES_wrap_key(
+                    AES_wrap_key(
                         aesKey,
                         nil,
                         outputPtr.baseAddress,
@@ -75,7 +75,7 @@ enum BoringSSLAESWRAPImpl {
         try contiguousWrappedKey.withUnsafeBytes { inPtr in
             try SymmetricKey(unsafeUninitializedCapacity: inPtr.count) { outputPtr, count in
                 let rc = try key.withUnsafeAESKEY(mode: .decrypting) { aesKey in
-                    CCryptoBoringSSL_AES_unwrap_key(
+                    AES_unwrap_key(
                         aesKey,
                         nil,
                         outputPtr.baseAddress,
@@ -116,13 +116,13 @@ extension SymmetricKey {
 
             switch mode {
             case .encrypting:
-                rc = CCryptoBoringSSL_AES_set_encrypt_key(
+                rc = AES_set_encrypt_key(
                     bytesPointer.baseAddress!,
                     bitsInKey,
                     &aesKey
                 )
             case .decrypting:
-                rc = CCryptoBoringSSL_AES_set_decrypt_key(
+                rc = AES_set_decrypt_key(
                     bytesPointer.baseAddress!,
                     bitsInKey,
                     &aesKey

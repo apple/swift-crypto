@@ -73,7 +73,7 @@ enum OpenSSLChaCha20CTRImpl {
                     var ciphertext = Data(repeating: 0, count: plaintextPtr.count)
 
                     ciphertext.withUnsafeMutableBytes { ciphertext in
-                        CCryptoBoringSSL_CRYPTO_chacha_20(
+                        CRYPTO_chacha_20(
                             ciphertext.baseAddress,
                             plaintextPtr.baseAddress,
                             plaintextPtr.count,

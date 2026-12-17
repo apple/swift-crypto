@@ -126,15 +126,15 @@ enum OpenSSLAESCBCImpl {
                 switch direction {
                 case .encrypt:
                     precondition(
-                        CCryptoBoringSSL_AES_set_encrypt_key(keyPtr.baseAddress, UInt32(keyPtr.count * 8), &key) == 0
+                        AES_set_encrypt_key(keyPtr.baseAddress, UInt32(keyPtr.count * 8), &key) == 0
                     )
                 case .decrypt:
                     precondition(
-                        CCryptoBoringSSL_AES_set_decrypt_key(keyPtr.baseAddress, UInt32(keyPtr.count * 8), &key) == 0
+                        AES_set_decrypt_key(keyPtr.baseAddress, UInt32(keyPtr.count * 8), &key) == 0
                     )
                 }
                 output.withUnsafeMutableBytes { outputPtr in
-                    CCryptoBoringSSL_AES_cbc_encrypt(
+                    AES_cbc_encrypt(
                         input.baseAddress,
                         outputPtr.baseAddress,
                         input.count,

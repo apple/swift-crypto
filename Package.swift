@@ -20,7 +20,7 @@
 // Sources/CCryptoBoringSSL directory. The source repository is at
 // https://boringssl.googlesource.com/boringssl.
 //
-// BoringSSL Commit: 0226f30467f540a3f62ef48d453f93927da199b6
+// BoringSSL Commit: d6467d0883ec51ec0a1f91736b0fb45c7ae7268f
 
 import PackageDescription
 
@@ -67,9 +67,6 @@ let package = Package(
         // Kept for backward compatibility
         .library(name: "_CryptoExtras", targets: ["_CryptoExtras"]),
         .library(name: "CryptoExtras", targets: ["CryptoExtras"]),
-        /* This target is used only for symbol mangling. It's added and removed automatically because it emits build warnings. MANGLE_START
-            .library(name: "CCryptoBoringSSL", type: .static, targets: ["CCryptoBoringSSL"]),
-            MANGLE_END */
     ],
     dependencies: [
         // Dependencies are added below so that they can be switched between local and absolute URLs

@@ -25,28 +25,7 @@
 #include "internal.h"
 
 
-static STACK_OF(CONF_VALUE) *i2v_POLICY_CONSTRAINTS(
-    const X509V3_EXT_METHOD *method, void *bcons,
-    STACK_OF(CONF_VALUE) *extlist);
-static void *v2i_POLICY_CONSTRAINTS(const X509V3_EXT_METHOD *method,
-                                    const X509V3_CTX *ctx,
-                                    const STACK_OF(CONF_VALUE) *values);
-
-const X509V3_EXT_METHOD v3_policy_constraints = {
-    NID_policy_constraints,
-    0,
-    ASN1_ITEM_ref(POLICY_CONSTRAINTS),
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    i2v_POLICY_CONSTRAINTS,
-    v2i_POLICY_CONSTRAINTS,
-    NULL,
-    NULL,
-    NULL};
+using namespace bssl;
 
 ASN1_SEQUENCE(POLICY_CONSTRAINTS) = {
     ASN1_IMP_OPT(POLICY_CONSTRAINTS, requireExplicitPolicy, ASN1_INTEGER, 0),
@@ -55,8 +34,11 @@ ASN1_SEQUENCE(POLICY_CONSTRAINTS) = {
 
 IMPLEMENT_ASN1_ALLOC_FUNCTIONS(POLICY_CONSTRAINTS)
 
-static STACK_OF(CONF_VALUE) *i2v_POLICY_CONSTRAINTS(
-    const X509V3_EXT_METHOD *method, void *a, STACK_OF(CONF_VALUE) *extlist) {
+namespace {
+
+STACK_OF(CONF_VALUE) *i2v_POLICY_CONSTRAINTS(const X509V3_EXT_METHOD *method,
+                                             void *a,
+                                             STACK_OF(CONF_VALUE) *extlist) {
   const POLICY_CONSTRAINTS *pcons = reinterpret_cast<POLICY_CONSTRAINTS *>(a);
   X509V3_add_value_int("Require Explicit Policy", pcons->requireExplicitPolicy,
                        &extlist);
@@ -65,12 +47,12 @@ static STACK_OF(CONF_VALUE) *i2v_POLICY_CONSTRAINTS(
   return extlist;
 }
 
-static void *v2i_POLICY_CONSTRAINTS(const X509V3_EXT_METHOD *method,
-                                    const X509V3_CTX *ctx,
-                                    const STACK_OF(CONF_VALUE) *values) {
-  POLICY_CONSTRAINTS *pcons = NULL;
+void *v2i_POLICY_CONSTRAINTS(const X509V3_EXT_METHOD *method,
+                             const X509V3_CTX *ctx,
+                             const STACK_OF(CONF_VALUE) *values) {
+  POLICY_CONSTRAINTS *pcons = nullptr;
   if (!(pcons = POLICY_CONSTRAINTS_new())) {
-    return NULL;
+    return nullptr;
   }
   for (size_t i = 0; i < sk_CONF_VALUE_num(values); i++) {
     const CONF_VALUE *val = sk_CONF_VALUE_value(values, i);
@@ -96,5 +78,23 @@ static void *v2i_POLICY_CONSTRAINTS(const X509V3_EXT_METHOD *method,
   return pcons;
 err:
   POLICY_CONSTRAINTS_free(pcons);
-  return NULL;
+  return nullptr;
 }
+
+}  // namespace
+
+const X509V3_EXT_METHOD bssl::v3_policy_constraints = {
+    NID_policy_constraints,
+    0,
+    ASN1_ITEM_ref(POLICY_CONSTRAINTS),
+    nullptr,
+    nullptr,
+    nullptr,
+    nullptr,
+    nullptr,
+    nullptr,
+    i2v_POLICY_CONSTRAINTS,
+    v2i_POLICY_CONSTRAINTS,
+    nullptr,
+    nullptr,
+    nullptr};

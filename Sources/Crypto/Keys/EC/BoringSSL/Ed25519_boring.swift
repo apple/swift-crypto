@@ -44,7 +44,7 @@ extension Curve25519.Signing {
                 privateKeyBytes in
                 privateKeyBytes = 64
                 publicKey.withUnsafeMutableBytes { publicKeyPtr in
-                    CCryptoBoringSSL_ED25519_keypair(
+                    ED25519_keypair(
                         publicKeyPtr.baseAddress,
                         privateKeyPtr.baseAddress
                     )
@@ -78,7 +78,7 @@ extension Curve25519.Signing {
                     privateKeyBytes in
                     privateKeyBytes = 64
                     publicKey.withUnsafeMutableBytes { publicKeyPtr in
-                        CCryptoBoringSSL_ED25519_keypair_from_seed(
+                        ED25519_keypair_from_seed(
                             publicKeyPtr.baseAddress,
                             privateKeyPtr.baseAddress,
                             seedPtr.baseAddress

@@ -23,14 +23,14 @@ struct BoringSSLSHA512256HashFunction {
 
     static func initialize() -> SHA512_CTX? {
         var context = SHA512_CTX()
-        guard CCryptoBoringSSL_SHA512_256_Init(&context) == 1 else {
+        guard SHA512_256_Init(&context) == 1 else {
             return nil
         }
         return context
     }
 
     static func update(_ context: inout SHA512_CTX, data: UnsafeRawBufferPointer) -> Bool {
-        let result = CCryptoBoringSSL_SHA512_256_Update(&context, data.baseAddress, data.count)
+        let result = SHA512_256_Update(&context, data.baseAddress, data.count)
         return result == 1
     }
 
@@ -38,7 +38,7 @@ struct BoringSSLSHA512256HashFunction {
         guard let baseAddress = digest.baseAddress, digest.count == Self.digestSize else {
             return false
         }
-        let result = CCryptoBoringSSL_SHA512_256_Final(baseAddress, &context)
+        let result = SHA512_256_Final(baseAddress, &context)
         return result == 1
     }
 }

@@ -18,18 +18,23 @@
 #include <CCryptoBoringSSL_digest.h>
 #include <CCryptoBoringSSL_err.h>
 #include <CCryptoBoringSSL_evp.h>
+#include <CCryptoBoringSSL_nid.h>
 #include <CCryptoBoringSSL_obj.h>
 
 #include "internal.h"
 
 
+using namespace bssl;
+
 // TODO(crbug.com/42290422): Rewrite this logic to recognize signature
 // algorithms without pulling in the OID table. We can enumerate every supported
-// signature algorithm into a small enum and convert them to/from |EVP_PKEY_CTX|
-// and |X509_ALGOR|.
+// signature algorithm into a small enum and convert them to/from `EVP_PKEY_CTX`
+// and `X509_ALGOR`.
+
+namespace {
 
 // Restrict the digests that are allowed in X509 certificates
-static int x509_digest_nid_ok(const int digest_nid) {
+int x509_digest_nid_ok(const int digest_nid) {
   switch (digest_nid) {
     case NID_md4:
     case NID_md5:
@@ -38,9 +43,11 @@ static int x509_digest_nid_ok(const int digest_nid) {
   return 1;
 }
 
-int x509_digest_sign_algorithm(EVP_MD_CTX *ctx, X509_ALGOR *algor) {
+}  // namespace
+
+int bssl::x509_digest_sign_algorithm(EVP_MD_CTX *ctx, X509_ALGOR *algor) {
   EVP_PKEY *pkey = EVP_PKEY_CTX_get0_pkey(ctx->pctx);
-  if (pkey == NULL) {
+  if (pkey == nullptr) {
     OPENSSL_PUT_ERROR(ASN1, ASN1_R_CONTEXT_NOT_INITIALISED);
     return 0;
   }
@@ -57,14 +64,36 @@ int x509_digest_sign_algorithm(EVP_MD_CTX *ctx, X509_ALGOR *algor) {
     }
   }
 
-  if (EVP_PKEY_id(pkey) == EVP_PKEY_ED25519) {
-    return X509_ALGOR_set0(algor, OBJ_nid2obj(NID_ED25519), V_ASN1_UNDEF, NULL);
+  // Check for signing algorithms with an internal hash.
+  ASN1_OBJECT *algo_obj = nullptr;
+  switch (EVP_PKEY_id(pkey)) {
+    case EVP_PKEY_ED25519:
+      algo_obj = OBJ_nid2obj(NID_ED25519);
+      break;
+    case EVP_PKEY_ML_DSA_44:
+      algo_obj = OBJ_nid2obj(NID_ML_DSA_44);
+      break;
+    case EVP_PKEY_ML_DSA_65:
+      algo_obj = OBJ_nid2obj(NID_ML_DSA_65);
+      break;
+    case EVP_PKEY_ML_DSA_87:
+      algo_obj = OBJ_nid2obj(NID_ML_DSA_87);
+      break;
+    case EVP_PKEY_SLH_DSA_SHA2_128S:
+      algo_obj = OBJ_nid2obj(NID_SLH_DSA_SHA2_128s);
+      break;
+    case EVP_PKEY_SLH_DSA_SHAKE_256F:
+      algo_obj = OBJ_nid2obj(NID_SLH_DSA_SHAKE_256f);
+      break;
+  }
+  if (algo_obj != nullptr) {
+    return X509_ALGOR_set0(algor, algo_obj, V_ASN1_UNDEF, nullptr);
   }
 
   // Default behavior: look up the OID for the algorithm/hash pair and encode
   // that.
   const EVP_MD *digest = EVP_MD_CTX_get0_md(ctx);
-  if (digest == NULL) {
+  if (digest == nullptr) {
     OPENSSL_PUT_ERROR(ASN1, ASN1_R_CONTEXT_NOT_INITIALISED);
     return 0;
   }
@@ -81,11 +110,11 @@ int x509_digest_sign_algorithm(EVP_MD_CTX *ctx, X509_ALGOR *algor) {
   // it.
   int paramtype =
       (EVP_PKEY_id(pkey) == EVP_PKEY_RSA) ? V_ASN1_NULL : V_ASN1_UNDEF;
-  return X509_ALGOR_set0(algor, OBJ_nid2obj(sign_nid), paramtype, NULL);
+  return X509_ALGOR_set0(algor, OBJ_nid2obj(sign_nid), paramtype, nullptr);
 }
 
-int x509_digest_verify_init(EVP_MD_CTX *ctx, const X509_ALGOR *sigalg,
-                            EVP_PKEY *pkey) {
+int bssl::x509_digest_verify_init(EVP_MD_CTX *ctx, const X509_ALGOR *sigalg,
+                                  const EVP_PKEY *pkey) {
   // Convert the signature OID into digest and public key OIDs.
   int sigalg_nid = OBJ_obj2nid(sigalg->algorithm);
   int digest_nid, pkey_nid;
@@ -114,12 +143,17 @@ int x509_digest_verify_init(EVP_MD_CTX *ctx, const X509_ALGOR *sigalg,
     if (sigalg_nid == NID_rsassaPss) {
       return x509_rsa_pss_to_ctx(ctx, sigalg, pkey);
     }
-    if (sigalg_nid == NID_ED25519) {
-      if (sigalg->parameter != NULL) {
+    if (sigalg_nid == NID_ED25519 || sigalg_nid == NID_ML_DSA_44 ||
+        sigalg_nid == NID_ML_DSA_65 || sigalg_nid == NID_ML_DSA_87 ||
+        sigalg_nid == NID_SLH_DSA_SHA2_128s ||
+        sigalg_nid == NID_SLH_DSA_SHAKE_256f) {
+      // Ed25519 in RFC 8410 Section 3, ML-DSA in RFC 9881 Section 2, and
+      // SLH-DSA in RFC 9909 Section 3 require absent parameters.
+      if (sigalg->parameter != nullptr) {
         OPENSSL_PUT_ERROR(X509, X509_R_INVALID_PARAMETER);
         return 0;
       }
-      return EVP_DigestVerifyInit(ctx, NULL, NULL, NULL, pkey);
+      return EVP_DigestVerifyInit(ctx, nullptr, nullptr, nullptr, pkey);
     }
     OPENSSL_PUT_ERROR(ASN1, ASN1_R_UNKNOWN_SIGNATURE_ALGORITHM);
     return 0;
@@ -127,20 +161,23 @@ int x509_digest_verify_init(EVP_MD_CTX *ctx, const X509_ALGOR *sigalg,
 
   // The parameter should be an explicit NULL for RSA and omitted for ECDSA. For
   // compatibility, we allow either for both algorithms. See b/167375496.
+  // HashSLH-DSA requires absent parameters in RFC 9909 Section 3.
   //
   // TODO(davidben): Chromium's verifier allows both forms for RSA, but enforces
   // ECDSA more strictly. Align with Chromium and add a flag for b/167375496.
-  if (sigalg->parameter != NULL && sigalg->parameter->type != V_ASN1_NULL) {
+  if (sigalg->parameter != nullptr &&
+      (sigalg_nid == NID_SLH_DSA_SHA2_128s_WITH_SHA256 ||
+       sigalg->parameter->type != V_ASN1_NULL)) {
     OPENSSL_PUT_ERROR(X509, X509_R_INVALID_PARAMETER);
     return 0;
   }
 
   // Otherwise, initialize with the digest from the OID.
   const EVP_MD *digest = EVP_get_digestbynid(digest_nid);
-  if (digest == NULL) {
+  if (digest == nullptr) {
     OPENSSL_PUT_ERROR(ASN1, ASN1_R_UNKNOWN_MESSAGE_DIGEST_ALGORITHM);
     return 0;
   }
 
-  return EVP_DigestVerifyInit(ctx, NULL, digest, NULL, pkey);
+  return EVP_DigestVerifyInit(ctx, nullptr, digest, nullptr, pkey);
 }

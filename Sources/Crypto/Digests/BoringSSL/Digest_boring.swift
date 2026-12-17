@@ -40,19 +40,19 @@ extension Insecure.MD5: BoringSSLBackedHashFunction {
 
     static func initialize() -> MD5_CTX? {
         var context = MD5_CTX()
-        guard CCryptoBoringSSL_MD5_Init(&context) == 1 else {
+        guard MD5_Init(&context) == 1 else {
             return nil
         }
         return context
     }
 
     static func update(_ context: inout MD5_CTX, data: UnsafeRawBufferPointer) -> Bool {
-        CCryptoBoringSSL_MD5_Update(&context, data.baseAddress, data.count) == 1
+        MD5_Update(&context, data.baseAddress, data.count) == 1
     }
 
     static func finalize(_ context: inout MD5_CTX, digest: UnsafeMutableRawBufferPointer) -> Bool {
         guard let baseAddress = digest.baseAddress, digest.count == Self.digestSize else { return false }
-        return CCryptoBoringSSL_MD5_Final(baseAddress, &context) == 1
+        return MD5_Final(baseAddress, &context) == 1
     }
 }
 
@@ -64,19 +64,19 @@ extension Insecure.SHA1: BoringSSLBackedHashFunction {
 
     static func initialize() -> SHA_CTX? {
         var context = SHA_CTX()
-        guard CCryptoBoringSSL_SHA1_Init(&context) == 1 else {
+        guard SHA1_Init(&context) == 1 else {
             return nil
         }
         return context
     }
 
     static func update(_ context: inout SHA_CTX, data: UnsafeRawBufferPointer) -> Bool {
-        CCryptoBoringSSL_SHA1_Update(&context, data.baseAddress, data.count) == 1
+        SHA1_Update(&context, data.baseAddress, data.count) == 1
     }
 
     static func finalize(_ context: inout SHA_CTX, digest: UnsafeMutableRawBufferPointer) -> Bool {
         guard let baseAddress = digest.baseAddress, digest.count == Self.digestSize else { return false }
-        return CCryptoBoringSSL_SHA1_Final(baseAddress, &context) == 1
+        return SHA1_Final(baseAddress, &context) == 1
     }
 }
 
@@ -88,19 +88,19 @@ extension SHA256: BoringSSLBackedHashFunction {
 
     static func initialize() -> SHA256_CTX? {
         var context = SHA256_CTX()
-        guard CCryptoBoringSSL_SHA256_Init(&context) == 1 else {
+        guard SHA256_Init(&context) == 1 else {
             return nil
         }
         return context
     }
 
     static func update(_ context: inout SHA256_CTX, data: UnsafeRawBufferPointer) -> Bool {
-        CCryptoBoringSSL_SHA256_Update(&context, data.baseAddress, data.count) == 1
+        SHA256_Update(&context, data.baseAddress, data.count) == 1
     }
 
     static func finalize(_ context: inout SHA256_CTX, digest: UnsafeMutableRawBufferPointer) -> Bool {
         guard let baseAddress = digest.baseAddress, digest.count == Self.digestSize else { return false }
-        return CCryptoBoringSSL_SHA256_Final(baseAddress, &context) == 1
+        return SHA256_Final(baseAddress, &context) == 1
     }
 }
 
@@ -112,19 +112,19 @@ extension SHA384: BoringSSLBackedHashFunction {
 
     static func initialize() -> SHA512_CTX? {
         var context = SHA512_CTX()
-        guard CCryptoBoringSSL_SHA384_Init(&context) == 1 else {
+        guard SHA384_Init(&context) == 1 else {
             return nil
         }
         return context
     }
 
     static func update(_ context: inout SHA512_CTX, data: UnsafeRawBufferPointer) -> Bool {
-        CCryptoBoringSSL_SHA384_Update(&context, data.baseAddress, data.count) == 1
+        SHA384_Update(&context, data.baseAddress, data.count) == 1
     }
 
     static func finalize(_ context: inout SHA512_CTX, digest: UnsafeMutableRawBufferPointer) -> Bool {
         guard let baseAddress = digest.baseAddress, digest.count == Self.digestSize else { return false }
-        return CCryptoBoringSSL_SHA384_Final(baseAddress, &context) == 1
+        return SHA384_Final(baseAddress, &context) == 1
     }
 }
 
@@ -136,19 +136,19 @@ extension SHA512: BoringSSLBackedHashFunction {
 
     static func initialize() -> SHA512_CTX? {
         var context = SHA512_CTX()
-        guard CCryptoBoringSSL_SHA512_Init(&context) == 1 else {
+        guard SHA512_Init(&context) == 1 else {
             return nil
         }
         return context
     }
 
     static func update(_ context: inout SHA512_CTX, data: UnsafeRawBufferPointer) -> Bool {
-        CCryptoBoringSSL_SHA512_Update(&context, data.baseAddress, data.count) == 1
+        SHA512_Update(&context, data.baseAddress, data.count) == 1
     }
 
     static func finalize(_ context: inout SHA512_CTX, digest: UnsafeMutableRawBufferPointer) -> Bool {
         guard let baseAddress = digest.baseAddress, digest.count == Self.digestSize else { return false }
-        return CCryptoBoringSSL_SHA512_Final(baseAddress, &context) == 1
+        return SHA512_Final(baseAddress, &context) == 1
     }
 }
 

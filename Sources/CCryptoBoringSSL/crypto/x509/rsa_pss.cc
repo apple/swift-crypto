@@ -30,26 +30,20 @@
 #include "internal.h"
 
 
-static int rsa_pss_cb(int operation, ASN1_VALUE **pval, const ASN1_ITEM *it,
-                      void *exarg) {
+using namespace bssl;
+
+namespace {
+
+int rsa_pss_cb(int operation, ASN1_VALUE **pval, const ASN1_ITEM *it,
+               void *exarg) {
   if (operation == ASN1_OP_FREE_PRE) {
-    RSA_PSS_PARAMS *pss = (RSA_PSS_PARAMS *)*pval;
+    RSA_PSS_PARAMS *pss = asn1_load_ptr_as<RSA_PSS_PARAMS>(pval);
     X509_ALGOR_free(pss->maskHash);
   }
   return 1;
 }
 
-ASN1_SEQUENCE_cb(RSA_PSS_PARAMS, rsa_pss_cb) = {
-    ASN1_EXP_OPT(RSA_PSS_PARAMS, hashAlgorithm, X509_ALGOR, 0),
-    ASN1_EXP_OPT(RSA_PSS_PARAMS, maskGenAlgorithm, X509_ALGOR, 1),
-    ASN1_EXP_OPT(RSA_PSS_PARAMS, saltLength, ASN1_INTEGER, 2),
-    ASN1_EXP_OPT(RSA_PSS_PARAMS, trailerField, ASN1_INTEGER, 3),
-} ASN1_SEQUENCE_END_cb(RSA_PSS_PARAMS, RSA_PSS_PARAMS)
-
-IMPLEMENT_ASN1_FUNCTIONS_const(RSA_PSS_PARAMS)
-
-
-static int rsa_pss_decode(const X509_ALGOR *alg, rsa_pss_params_t *out) {
+int rsa_pss_decode(const X509_ALGOR *alg, rsa_pss_params_t *out) {
   if (alg->parameter == nullptr || alg->parameter->type != V_ASN1_SEQUENCE) {
     return 0;
   }
@@ -63,7 +57,18 @@ static int rsa_pss_decode(const X509_ALGOR *alg, rsa_pss_params_t *out) {
          CBS_len(&cbs) == 0;
 }
 
-int x509_rsa_ctx_to_pss(EVP_MD_CTX *ctx, X509_ALGOR *algor) {
+}  // namespace
+
+ASN1_SEQUENCE_cb(RSA_PSS_PARAMS, rsa_pss_cb) = {
+    ASN1_EXP_OPT(RSA_PSS_PARAMS, hashAlgorithm, X509_ALGOR, 0),
+    ASN1_EXP_OPT(RSA_PSS_PARAMS, maskGenAlgorithm, X509_ALGOR, 1),
+    ASN1_EXP_OPT(RSA_PSS_PARAMS, saltLength, ASN1_INTEGER, 2),
+    ASN1_EXP_OPT(RSA_PSS_PARAMS, trailerField, ASN1_INTEGER, 3),
+} ASN1_SEQUENCE_END_cb(RSA_PSS_PARAMS, RSA_PSS_PARAMS)
+
+IMPLEMENT_ASN1_FUNCTIONS_const(RSA_PSS_PARAMS)
+
+int bssl::x509_rsa_ctx_to_pss(EVP_MD_CTX *ctx, X509_ALGOR *algor) {
   const EVP_MD *sigmd, *mgf1md;
   int saltlen;
   if (!EVP_PKEY_CTX_get_signature_md(ctx->pctx, &sigmd) ||
@@ -98,15 +103,14 @@ int x509_rsa_ctx_to_pss(EVP_MD_CTX *ctx, X509_ALGOR *algor) {
       return 0;
   }
 
-  // Encode |params| to an |ASN1_STRING|.
+  // Encode `params` to an `ASN1_STRING`.
   uint8_t buf[128];   // The largest param fits comfortably in 128 bytes.
   CBB cbb;
   CBB_init_fixed(&cbb, buf, sizeof(buf));
   if (!rsa_marshal_pss_params(&cbb, params)) {
     return 0;
   }
-  bssl::UniquePtr<ASN1_STRING> params_str(
-      ASN1_STRING_type_new(V_ASN1_SEQUENCE));
+  UniquePtr<ASN1_STRING> params_str(ASN1_STRING_type_new(V_ASN1_SEQUENCE));
   if (params_str == nullptr ||
       !ASN1_STRING_set(params_str.get(), CBB_data(&cbb), CBB_len(&cbb))) {
     return 0;
@@ -116,12 +120,12 @@ int x509_rsa_ctx_to_pss(EVP_MD_CTX *ctx, X509_ALGOR *algor) {
                        params_str.get())) {
     return 0;
   }
-  params_str.release();  // |X509_ALGOR_set0| took ownership.
+  params_str.release();  // `X509_ALGOR_set0` took ownership.
   return 1;
 }
 
-int x509_rsa_pss_to_ctx(EVP_MD_CTX *ctx, const X509_ALGOR *sigalg,
-                        EVP_PKEY *pkey) {
+int bssl::x509_rsa_pss_to_ctx(EVP_MD_CTX *ctx, const X509_ALGOR *sigalg,
+                              const EVP_PKEY *pkey) {
   assert(OBJ_obj2nid(sigalg->algorithm) == NID_rsassaPss);
   rsa_pss_params_t params;
   if (!rsa_pss_decode(sigalg, &params)) {
@@ -141,17 +145,21 @@ int x509_rsa_pss_to_ctx(EVP_MD_CTX *ctx, const X509_ALGOR *sigalg,
   return 1;
 }
 
-int x509_print_rsa_pss_params(BIO *bp, const X509_ALGOR *sigalg, int indent,
-                              ASN1_PCTX *pctx) {
+int bssl::x509_print_rsa_pss_params(BIO *bp, const X509_ALGOR *sigalg,
+                                    int indent, ASN1_PCTX *pctx) {
   assert(OBJ_obj2nid(sigalg->algorithm) == NID_rsassaPss);
   rsa_pss_params_t params;
   if (!rsa_pss_decode(sigalg, &params)) {
-    return BIO_puts(bp, " (INVALID PSS PARAMETERS)\n") <= 0;
+    return BIO_puts(bp, " (INVALID PSS PARAMETERS)\n") > 0;
   }
 
   const char *hash_str = nullptr;
   uint32_t salt_len = 0;
   switch (params) {
+    case rsa_pss_none:
+      // `rsa_pss_decode` will never return this.
+      OPENSSL_PUT_ERROR(X509, ERR_R_INTERNAL_ERROR);
+      return 0;
     case rsa_pss_sha256:
       hash_str = "sha256";
       salt_len = 32;

@@ -22,9 +22,13 @@
 #include <sys/types.h>
 #include <unistd.h>
 
+#include <string_view>
+
 #include <CCryptoBoringSSL_mem.h>
 
 #include "cpu_arm_linux.h"
+
+using namespace bssl;
 
 static int open_eintr(const char *path, int flags) {
   int ret;
@@ -42,10 +46,11 @@ static ssize_t read_eintr(int fd, void *out, size_t len) {
   return ret;
 }
 
-// read_file opens |path| and reads until end-of-file. On success, it returns
-// one and sets |*out_ptr| and |*out_len| to a newly-allocated buffer with the
+// read_file opens `path` and reads until end-of-file. On success, it returns
+// one and sets `*out_ptr` and `*out_len` to a newly-allocated buffer with the
 // contents. Otherwise, it returns zero.
-static int read_file(char **out_ptr, size_t *out_len, const char *path) {
+[[maybe_unused]] static int read_file(char **out_ptr, size_t *out_len,
+                                      const char *path) {
   int fd = open_eintr(path, O_RDONLY);
   if (fd < 0) {
     return 0;
@@ -55,7 +60,7 @@ static int read_file(char **out_ptr, size_t *out_len, const char *path) {
   int ret = 0;
   size_t cap = kReadSize, len = 0;
   char *buf = reinterpret_cast<char *>(OPENSSL_malloc(cap));
-  if (buf == NULL) {
+  if (buf == nullptr) {
     goto err;
   }
 
@@ -66,7 +71,7 @@ static int read_file(char **out_ptr, size_t *out_len, const char *path) {
         goto err;
       }
       char *new_buf = reinterpret_cast<char *>(OPENSSL_realloc(buf, new_cap));
-      if (new_buf == NULL) {
+      if (new_buf == nullptr) {
         goto err;
       }
       buf = new_buf;
@@ -86,7 +91,7 @@ static int read_file(char **out_ptr, size_t *out_len, const char *path) {
   *out_ptr = buf;
   *out_len = len;
   ret = 1;
-  buf = NULL;
+  buf = nullptr;
 
 err:
   OPENSSL_free(buf);
@@ -96,17 +101,7 @@ err:
 
 static int g_needs_hwcap2_workaround;
 
-void OPENSSL_cpuid_setup(void) {
-  // We ignore the return value of |read_file| and proceed with an empty
-  // /proc/cpuinfo on error. If |getauxval| works, we will still detect
-  // capabilities.
-  char *cpuinfo_data = NULL;
-  size_t cpuinfo_len = 0;
-  read_file(&cpuinfo_data, &cpuinfo_len, "/proc/cpuinfo");
-  STRING_PIECE cpuinfo;
-  cpuinfo.data = cpuinfo_data;
-  cpuinfo.len = cpuinfo_len;
-
+void bssl::OPENSSL_cpuid_setup() {
   // Matching OpenSSL, only report other features if NEON is present.
   unsigned long hwcap = getauxval(AT_HWCAP);
   if (hwcap & CRYPTO_HWCAP_NEON) {
@@ -116,16 +111,22 @@ void OPENSSL_cpuid_setup(void) {
 #endif
     OPENSSL_armcap_P |= ARMV7_NEON;
 
-    // Some ARMv8 Android devices don't expose AT_HWCAP2. Fall back to
-    // /proc/cpuinfo. See https://crbug.com/boringssl/46. As of February 2021,
-    // this is now rare (see Chrome's Net.NeedsHWCAP2Workaround metric), but AES
-    // and PMULL extensions are very useful, so we still carry the workaround
-    // for now.
     unsigned long hwcap2 = getauxval(AT_HWCAP2);
+#if defined(OPENSSL_ANDROID) && __ANDROID_MIN_SDK_VERSION__ < 24
+    // Some ARMv8 Android devices don't expose AT_HWCAP2. Fall back to
+    // /proc/cpuinfo. See https://crbug.com/40644934. The fix was added to
+    // Android CTS in N, so this code isn't needed whne targetting N or higher.
     if (hwcap2 == 0) {
-      hwcap2 = crypto_get_arm_hwcap2_from_cpuinfo(&cpuinfo);
-      g_needs_hwcap2_workaround = hwcap2 != 0;
+      char *cpuinfo_data = nullptr;
+      size_t cpuinfo_len = 0;
+      if (read_file(&cpuinfo_data, &cpuinfo_len, "/proc/cpuinfo")) {
+        hwcap2 = armcap::GetHWCAP2FromCpuinfo(
+            std::string_view(cpuinfo_data, cpuinfo_len));
+        g_needs_hwcap2_workaround = hwcap2 != 0;
+        OPENSSL_free(cpuinfo_data);
+      }
     }
+#endif  // ANDROID && ANDROID_MIN_SDK_VERSION < 24
 
     // HWCAP2_* values, without the "CRYPTO_" prefix, are exposed through
     // <sys/auxv.h> in some versions of glibc(>= 2.41). Assert that we don't
@@ -159,13 +160,11 @@ void OPENSSL_cpuid_setup(void) {
       OPENSSL_armcap_P |= ARMV8_SHA256;
     }
   }
-
-  OPENSSL_free(cpuinfo_data);
 }
 
-int CRYPTO_has_broken_NEON(void) { return 0; }
+int CRYPTO_has_broken_NEON() { return 0; }
 
-int CRYPTO_needs_hwcap2_workaround(void) {
+int CRYPTO_needs_hwcap2_workaround() {
   OPENSSL_init_cpuid();
   return g_needs_hwcap2_workaround;
 }

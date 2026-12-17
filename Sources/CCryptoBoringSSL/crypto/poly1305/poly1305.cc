@@ -19,15 +19,19 @@
 #include <CCryptoBoringSSL_poly1305.h>
 
 #include <assert.h>
-#include <string.h>
+#include <string.h>  // IWYU pragma: keep
 
 #include "../internal.h"
-#include "internal.h"
+#include "internal.h"  // IWYU pragma: keep
 
+
+using namespace bssl;
 
 #if !defined(BORINGSSL_HAS_UINT128) || !defined(OPENSSL_X86_64)
 
-static uint64_t mul32x32_64(uint32_t a, uint32_t b) { return (uint64_t)a * b; }
+namespace {
+
+uint64_t mul32x32_64(uint32_t a, uint32_t b) { return (uint64_t)a * b; }
 
 struct poly1305_state_st {
   uint32_t r0, r1, r2, r3, r4;
@@ -42,16 +46,15 @@ static_assert(
     sizeof(struct poly1305_state_st) + 63 <= sizeof(poly1305_state),
     "poly1305_state isn't large enough to hold aligned poly1305_state_st");
 
-static inline struct poly1305_state_st *poly1305_aligned_state(
-    poly1305_state *state) {
+struct poly1305_state_st *poly1305_aligned_state(poly1305_state *state) {
   return reinterpret_cast<poly1305_state_st *>(align_pointer(state, 64));
 }
 
-// poly1305_blocks updates |state| given some amount of input data. This
-// function may only be called with a |len| that is not a multiple of 16 at the
+// poly1305_blocks updates `state` given some amount of input data. This
+// function may only be called with a `len` that is not a multiple of 16 at the
 // end of the data. Otherwise the input must be buffered into 16 byte blocks.
-static void poly1305_update(struct poly1305_state_st *state, const uint8_t *in,
-                            size_t len) {
+void poly1305_update(struct poly1305_state_st *state, const uint8_t *in,
+                     size_t len) {
   uint32_t t0, t1, t2, t3;
   uint64_t t[5];
   uint32_t b;
@@ -143,6 +146,8 @@ poly1305_donna_atmost15bytes:
 
   goto poly1305_donna_mul;
 }
+
+}  // namespace
 
 void CRYPTO_poly1305_init(poly1305_state *statep, const uint8_t key[32]) {
   struct poly1305_state_st *state = poly1305_aligned_state(statep);
@@ -255,6 +260,8 @@ void CRYPTO_poly1305_finish(poly1305_state *statep, uint8_t mac[16]) {
     poly1305_update(state, state->buf, state->buf_used);
   }
 
+  // h1..h4 are 26-bit, but h0 may have excess bits. We need a fully-reduced
+  // value. First, carry the excess bits across each limb.
   b = state->h0 >> 26;
   state->h0 = state->h0 & 0x3ffffff;
   state->h1 += b;
@@ -269,8 +276,20 @@ void CRYPTO_poly1305_finish(poly1305_state *statep, uint8_t mac[16]) {
   state->h4 += b;
   b = state->h4 >> 26;
   state->h4 = state->h4 & 0x3ffffff;
+
+  // This may carry beyond 130 bits. Reduce to clear the carry bit.
   state->h0 += b * 5;
 
+  // Reduction may have given h0 one more excess bit, so carry again.
+  b = state->h0 >> 26;
+  state->h0 = state->h0 & 0x3ffffff;
+  state->h1 += b;
+  // h1 cannot overflow 26 bits here. For `b` to be non-zero, h1 must have
+  // overflowed in the first carry chain, leaving it less than 2^6.
+  declassify_assert(state->h1 >> 26 == 0);
+
+  // Each limb is 26-bit, but the overall value may be >= p. Compute
+  // g = h - p = h + 5 - 2^130.
   g0 = state->h0 + 5;
   b = g0 >> 26;
   g0 &= 0x3ffffff;
@@ -285,6 +304,7 @@ void CRYPTO_poly1305_finish(poly1305_state *statep, uint8_t mac[16]) {
   g3 &= 0x3ffffff;
   g4 = state->h4 + b - (1 << 26);
 
+  // Select h or h - p as appropriate.
   b = (g4 >> 31) - 1;
   nb = ~b;
   state->h0 = (state->h0 & nb) | (g0 & b);

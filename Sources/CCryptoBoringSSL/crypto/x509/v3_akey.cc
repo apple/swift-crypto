@@ -26,37 +26,19 @@
 #include "internal.h"
 
 
-static STACK_OF(CONF_VALUE) *i2v_AUTHORITY_KEYID(
-    const X509V3_EXT_METHOD *method, void *ext, STACK_OF(CONF_VALUE) *extlist);
-static void *v2i_AUTHORITY_KEYID(const X509V3_EXT_METHOD *method,
-                                 const X509V3_CTX *ctx,
-                                 const STACK_OF(CONF_VALUE) *values);
+using namespace bssl;
 
-const X509V3_EXT_METHOD v3_akey_id = {
-    NID_authority_key_identifier,
-    X509V3_EXT_MULTILINE,
-    ASN1_ITEM_ref(AUTHORITY_KEYID),
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    i2v_AUTHORITY_KEYID,
-    v2i_AUTHORITY_KEYID,
-    0,
-    0,
-    NULL,
-};
+namespace {
 
-static STACK_OF(CONF_VALUE) *i2v_AUTHORITY_KEYID(
-    const X509V3_EXT_METHOD *method, void *ext, STACK_OF(CONF_VALUE) *extlist) {
+STACK_OF(CONF_VALUE) *i2v_AUTHORITY_KEYID(const X509V3_EXT_METHOD *method,
+                                          void *ext,
+                                          STACK_OF(CONF_VALUE) *extlist) {
   const AUTHORITY_KEYID *akeyid =
       reinterpret_cast<const AUTHORITY_KEYID *>(ext);
-  int extlist_was_null = extlist == NULL;
+  int extlist_was_null = extlist == nullptr;
   if (akeyid->keyid) {
     char *tmp = x509v3_bytes_to_hex(akeyid->keyid->data, akeyid->keyid->length);
-    int ok = tmp != NULL && X509V3_add_value("keyid", tmp, &extlist);
+    int ok = tmp != nullptr && X509V3_add_value("keyid", tmp, &extlist);
     OPENSSL_free(tmp);
     if (!ok) {
       goto err;
@@ -64,8 +46,8 @@ static STACK_OF(CONF_VALUE) *i2v_AUTHORITY_KEYID(
   }
   if (akeyid->issuer) {
     STACK_OF(CONF_VALUE) *tmpextlist =
-        i2v_GENERAL_NAMES(NULL, akeyid->issuer, extlist);
-    if (tmpextlist == NULL) {
+        i2v_GENERAL_NAMES(nullptr, akeyid->issuer, extlist);
+    if (tmpextlist == nullptr) {
       goto err;
     }
     extlist = tmpextlist;
@@ -81,100 +63,108 @@ err:
   if (extlist_was_null) {
     sk_CONF_VALUE_pop_free(extlist, X509V3_conf_free);
   }
-  return NULL;
+  return nullptr;
 }
 
-// Currently two options: keyid: use the issuers subject keyid, the value
-// 'always' means its is an error if the issuer certificate doesn't have a
-// key id. issuer: use the issuers cert issuer and serial number. The default
-// is to only use this if keyid is not present. With the option 'always' this
-// is always included.
-
-static void *v2i_AUTHORITY_KEYID(const X509V3_EXT_METHOD *method,
-                                 const X509V3_CTX *ctx,
-                                 const STACK_OF(CONF_VALUE) *values) {
-  char keyid = 0, issuer = 0;
-  int j;
-  ASN1_OCTET_STRING *ikeyid = NULL;
-  X509_NAME *isname = NULL;
-  GENERAL_NAMES *gens = NULL;
-  GENERAL_NAME *gen = NULL;
-  ASN1_INTEGER *serial = NULL;
-  const X509 *cert;
-  AUTHORITY_KEYID *akeyid;
-
-  for (size_t i = 0; i < sk_CONF_VALUE_num(values); i++) {
-    const CONF_VALUE *cnf = sk_CONF_VALUE_value(values, i);
+// Currently two options:
+//
+// - keyid: Use the issuer's subject key ID. The value 'always' means it's an
+//   error if the issuer certificate doesn't have one.
+//
+// - issuer: Use the issuer's issuer and serial number. The default is to only
+//   use this if the key ID is not present. The value 'always' means it's always
+//   included.
+void *v2i_AUTHORITY_KEYID(const X509V3_EXT_METHOD *method,
+                          const X509V3_CTX *ctx,
+                          const STACK_OF(CONF_VALUE) *values) {
+  enum Option { kOff = 0, kOn = 1, kAlways = 2 };
+  Option use_key_id = kOff, use_issuer = kOff;
+  for (const CONF_VALUE *cnf : values) {
     if (!strcmp(cnf->name, "keyid")) {
-      keyid = 1;
+      use_key_id = kOn;
       if (cnf->value && !strcmp(cnf->value, "always")) {
-        keyid = 2;
+        use_key_id = kAlways;
       }
     } else if (!strcmp(cnf->name, "issuer")) {
-      issuer = 1;
+      use_issuer = kOn;
       if (cnf->value && !strcmp(cnf->value, "always")) {
-        issuer = 2;
+        use_issuer = kAlways;
       }
     } else {
       OPENSSL_PUT_ERROR(X509V3, X509V3_R_UNKNOWN_OPTION);
       ERR_add_error_data(2, "name=", cnf->name);
-      return NULL;
+      return nullptr;
     }
   }
 
   if (!ctx || !ctx->issuer_cert) {
-    if (ctx && (ctx->flags == X509V3_CTX_TEST)) {
-      return AUTHORITY_KEYID_new();
-    }
     OPENSSL_PUT_ERROR(X509V3, X509V3_R_NO_ISSUER_CERTIFICATE);
-    return NULL;
+    return nullptr;
   }
 
-  cert = ctx->issuer_cert;
-
-  if (keyid) {
-    j = X509_get_ext_by_NID(cert, NID_subject_key_identifier, -1);
-    const X509_EXTENSION *ext;
-    if ((j >= 0) && (ext = X509_get_ext(cert, j))) {
-      ikeyid = reinterpret_cast<ASN1_OCTET_STRING *>(X509V3_EXT_d2i(ext));
+  UniquePtr<ASN1_OCTET_STRING> key_id;
+  if (use_key_id != kOff) {
+    int critical;
+    key_id.reset(static_cast<ASN1_OCTET_STRING *>(X509_get_ext_d2i(
+        ctx->issuer_cert, NID_subject_key_identifier, &critical, nullptr)));
+    if (key_id == nullptr && critical != -1) {
+      return nullptr;  // Syntax error in the extension.
     }
-    if (keyid == 2 && !ikeyid) {
+    if (use_key_id == kAlways && key_id == nullptr) {
       OPENSSL_PUT_ERROR(X509V3, X509V3_R_UNABLE_TO_GET_ISSUER_KEYID);
-      return NULL;
+      return nullptr;
     }
   }
 
-  if ((issuer && !ikeyid) || (issuer == 2)) {
-    isname = X509_NAME_dup(X509_get_issuer_name(cert));
-    serial = ASN1_INTEGER_dup(X509_get0_serialNumber(cert));
-    if (!isname || !serial) {
+  UniquePtr<ASN1_INTEGER> serial;
+  UniquePtr<GENERAL_NAMES> issuer_gens;
+  if ((use_issuer == kOn && key_id == nullptr) || use_issuer == kAlways) {
+    UniquePtr<X509_NAME> issuer_name(
+        X509_NAME_dup(X509_get_issuer_name(ctx->issuer_cert)));
+    serial.reset(ASN1_INTEGER_dup(X509_get0_serialNumber(ctx->issuer_cert)));
+    if (issuer_name == nullptr || serial == nullptr) {
       OPENSSL_PUT_ERROR(X509V3, X509V3_R_UNABLE_TO_GET_ISSUER_DETAILS);
-      goto err;
+      return nullptr;
     }
-  }
-
-  if (!(akeyid = AUTHORITY_KEYID_new())) {
-    goto err;
-  }
-
-  if (isname) {
-    if (!(gens = sk_GENERAL_NAME_new_null()) || !(gen = GENERAL_NAME_new()) ||
-        !sk_GENERAL_NAME_push(gens, gen)) {
-      goto err;
+    // AKID wraps the issuer name in a GeneralNames structure.
+    UniquePtr<GENERAL_NAME> gen(GENERAL_NAME_new());
+    if (gen == nullptr) {
+      return nullptr;
     }
     gen->type = GEN_DIRNAME;
-    gen->d.dirn = isname;
+    gen->d.directoryName = issuer_name.release();
+    issuer_gens.reset(sk_GENERAL_NAME_new_null());
+    if (issuer_gens == nullptr ||
+        !PushToStack(issuer_gens.get(), std::move(gen))) {
+      return nullptr;
+    }
   }
 
-  akeyid->issuer = gens;
-  akeyid->serial = serial;
-  akeyid->keyid = ikeyid;
-
-  return akeyid;
-
-err:
-  X509_NAME_free(isname);
-  ASN1_INTEGER_free(serial);
-  ASN1_OCTET_STRING_free(ikeyid);
-  return NULL;
+  UniquePtr<AUTHORITY_KEYID> akid(AUTHORITY_KEYID_new());
+  if (akid == nullptr) {
+    return nullptr;
+  }
+  akid->issuer = issuer_gens.release();
+  akid->serial = serial.release();
+  akid->keyid = key_id.release();
+  return akid.release();
 }
+
+}  // namespace
+
+const X509V3_EXT_METHOD bssl::v3_akey_id = {
+    NID_authority_key_identifier,
+    X509V3_EXT_MULTILINE,
+    ASN1_ITEM_ref(AUTHORITY_KEYID),
+    nullptr,
+    nullptr,
+    nullptr,
+    nullptr,
+    nullptr,
+    nullptr,
+    i2v_AUTHORITY_KEYID,
+    v2i_AUTHORITY_KEYID,
+    nullptr,
+    nullptr,
+    nullptr,
+};

@@ -159,12 +159,12 @@ final class BoringSSLECPrivateKeyWrapper<Curve: OpenSSLSupportedNISTCurve>: @unc
         // execute more than 100 times: if it does, we'll crash because something bad is happening.
         for _ in 0..<100 {
             // We generate FIPS compliant keys to match the behaviour of CryptoKit on Apple platforms.
-            guard CCryptoBoringSSL_EC_KEY_generate_key(self.key) != 0 else {
+            guard EC_KEY_generate_key(self.key) != 0 else {
                 throw CryptoKitError.internalBoringSSLError()
             }
 
             // We want to generate FIPS compliant keys. If this isn't, loop around again.
-            if CCryptoBoringSSL_EC_KEY_check_fips(self.key) == 0 {
+            if EC_KEY_check_fips(self.key) == 0 {
                 continue
             }
 
@@ -225,7 +225,7 @@ final class BoringSSLECPrivateKeyWrapper<Curve: OpenSSLSupportedNISTCurve>: @unc
 
     func setPrivateKey(_ keyScalar: ArbitraryPrecisionInteger) throws {
         try keyScalar.withUnsafeBignumPointer { bigNum in
-            guard CCryptoBoringSSL_EC_KEY_set_private_key(self.key, bigNum) != 0 else {
+            guard EC_KEY_set_private_key(self.key, bigNum) != 0 else {
                 throw CryptoKitError.internalBoringSSLError()
             }
         }
@@ -237,7 +237,7 @@ final class BoringSSLECPrivateKeyWrapper<Curve: OpenSSLSupportedNISTCurve>: @unc
                 // This function is missing some const declarations here, which is why we need the bignums inout.
                 // If that gets fixed, we can clean this function up.
                 guard
-                    CCryptoBoringSSL_EC_KEY_set_public_key_affine_coordinates(self.key, xPointer, yPointer)
+                    EC_KEY_set_public_key_affine_coordinates(self.key, xPointer, yPointer)
                         != 0
                 else {
                     throw CryptoKitError.internalBoringSSLError()
@@ -248,7 +248,7 @@ final class BoringSSLECPrivateKeyWrapper<Curve: OpenSSLSupportedNISTCurve>: @unc
 
     func setPublicKey(point: EllipticCurvePoint) throws {
         try point.withPointPointer { ecPointer in
-            guard CCryptoBoringSSL_EC_KEY_set_public_key(self.key, ecPointer) != 0 else {
+            guard EC_KEY_set_public_key(self.key, ecPointer) != 0 else {
                 throw CryptoKitError.internalBoringSSLError()
             }
         }
@@ -257,20 +257,20 @@ final class BoringSSLECPrivateKeyWrapper<Curve: OpenSSLSupportedNISTCurve>: @unc
     var publicKey: BoringSSLECPublicKeyWrapper<Curve> {
         // This is a weird little trick we can do here: because EC_KEY is both private and public depending on
         // its internal state, we can just vend a pointer to ourself and this will work.
-        try! BoringSSLECPublicKeyWrapper(unsafeTakingOwnership: CCryptoBoringSSL_EC_KEY_dup(self.key))
+        try! BoringSSLECPublicKeyWrapper(unsafeTakingOwnership: EC_KEY_dup(self.key))
     }
 
     @usableFromInline
     var publicKeyPoint: EllipticCurvePoint {
         try! EllipticCurvePoint(
-            copying: CCryptoBoringSSL_EC_KEY_get0_public_key(self.key)!,
+            copying: EC_KEY_get0_public_key(self.key)!,
             on: Curve.group
         )
     }
 
     @usableFromInline
     var privateKeyScalar: ArbitraryPrecisionInteger {
-        try! ArbitraryPrecisionInteger(copying: CCryptoBoringSSL_EC_KEY_get0_private_key(self.key)!)
+        try! ArbitraryPrecisionInteger(copying: EC_KEY_get0_private_key(self.key)!)
     }
 
     @inlinable
@@ -313,7 +313,7 @@ final class BoringSSLECPrivateKeyWrapper<Curve: OpenSSLSupportedNISTCurve>: @unc
 
         return try SecureBytes(unsafeUninitializedCapacity: outputSize) { secretPtr, secretSize in
             let rc = pubKeyPoint.withPointPointer { pointPtr in
-                CCryptoBoringSSL_ECDH_compute_key(
+                ECDH_compute_key(
                     secretPtr.baseAddress,
                     secretPtr.count,
                     pointPtr,
@@ -333,7 +333,7 @@ final class BoringSSLECPrivateKeyWrapper<Curve: OpenSSLSupportedNISTCurve>: @unc
     func sign<D: Digest>(digest: D) throws -> ECDSASignature {
         let optionalRawSignature: UnsafeMutablePointer<ECDSA_SIG>? = digest.withUnsafeBytes {
             digestPtr in
-            CCryptoBoringSSL_ECDSA_do_sign(digestPtr.baseAddress, digestPtr.count, self.key)
+            ECDSA_do_sign(digestPtr.baseAddress, digestPtr.count, self.key)
         }
         guard let rawSignature = optionalRawSignature else {
             throw CryptoKitError.internalBoringSSLError()
@@ -343,7 +343,7 @@ final class BoringSSLECPrivateKeyWrapper<Curve: OpenSSLSupportedNISTCurve>: @unc
     }
 
     deinit {
-        CCryptoBoringSSL_EC_KEY_free(self.key)
+        EC_KEY_free(self.key)
     }
 }
 
@@ -448,11 +448,11 @@ final class BoringSSLECPublicKeyWrapper<Curve: OpenSSLSupportedNISTCurve>: @unch
     /// Takes ownership of the pointer. If this throws, ownership of the pointer has not been taken.
     @usableFromInline
     init(unsafeTakingOwnership ownedPointer: OpaquePointer) throws {
-        guard let newKeyGroup = CCryptoBoringSSL_EC_KEY_get0_group(ownedPointer) else {
+        guard let newKeyGroup = EC_KEY_get0_group(ownedPointer) else {
             throw CryptoKitError.internalBoringSSLError()
         }
         let groupEqual = Curve.group.withUnsafeGroupPointer { ourCurvePointer in
-            CCryptoBoringSSL_EC_GROUP_cmp(newKeyGroup, ourCurvePointer, nil)
+            EC_GROUP_cmp(newKeyGroup, ourCurvePointer, nil)
         }
         guard groupEqual == 0 else {
             throw CryptoKitError.incorrectParameterSize
@@ -515,13 +515,13 @@ final class BoringSSLECPublicKeyWrapper<Curve: OpenSSLSupportedNISTCurve>: @unch
     }
 
     deinit {
-        CCryptoBoringSSL_EC_KEY_free(self.key)
+        EC_KEY_free(self.key)
     }
 
     @usableFromInline
     var publicKeyPoint: EllipticCurvePoint {
         try! EllipticCurvePoint(
-            copying: CCryptoBoringSSL_EC_KEY_get0_public_key(self.key)!,
+            copying: EC_KEY_get0_public_key(self.key)!,
             on: Curve.group
         )
     }
@@ -532,7 +532,7 @@ final class BoringSSLECPublicKeyWrapper<Curve: OpenSSLSupportedNISTCurve>: @unch
                 // This function is missing some const declarations here, which is why we need the bignums inout.
                 // If that gets fixed, we can clean this function up.
                 guard
-                    CCryptoBoringSSL_EC_KEY_set_public_key_affine_coordinates(self.key, xPointer, yPointer)
+                    EC_KEY_set_public_key_affine_coordinates(self.key, xPointer, yPointer)
                         != 0
                 else {
                     throw CryptoKitError.internalBoringSSLError()
@@ -548,10 +548,10 @@ final class BoringSSLECPublicKeyWrapper<Curve: OpenSSLSupportedNISTCurve>: @unch
             defer {
                 // We either error, or EC_KEY_set_public_key dups the key,
                 // so we must always free.
-                CCryptoBoringSSL_EC_POINT_free(point)
+                EC_POINT_free(point)
             }
             let rc = Curve.group.withUnsafeGroupPointer { groupPtr in
-                CCryptoBoringSSL_EC_POINT_set_compressed_coordinates_GFp(
+                EC_POINT_set_compressed_coordinates_GFp(
                     groupPtr,
                     point,
                     xPointer,
@@ -564,7 +564,7 @@ final class BoringSSLECPublicKeyWrapper<Curve: OpenSSLSupportedNISTCurve>: @unch
                 throw CryptoKitError.internalBoringSSLError()
             }
 
-            guard CCryptoBoringSSL_EC_KEY_set_public_key(self.key, point) == 1 else {
+            guard EC_KEY_set_public_key(self.key, point) == 1 else {
                 throw CryptoKitError.internalBoringSSLError()
             }
         }
@@ -573,7 +573,7 @@ final class BoringSSLECPublicKeyWrapper<Curve: OpenSSLSupportedNISTCurve>: @unch
     func isValidSignature<D: Digest>(_ signature: ECDSASignature, for digest: D) -> Bool {
         let rc: CInt = signature.withUnsafeSignaturePointer { signaturePointer in
             digest.withUnsafeBytes { digestPointer in
-                CCryptoBoringSSL_ECDSA_do_verify(
+                ECDSA_do_verify(
                     digestPointer.baseAddress,
                     digestPointer.count,
                     signaturePointer,

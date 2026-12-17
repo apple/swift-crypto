@@ -21,84 +21,21 @@
 #include "internal.h"
 
 
+using namespace bssl;
+
+namespace {
+
 typedef struct x509_trust_st X509_TRUST;
 
 struct x509_trust_st {
   int trust;
-  int (*check_trust)(const X509_TRUST *, X509 *);
+  int (*check_trust)(const X509_TRUST *, const X509 *);
   int nid;
 } /* X509_TRUST */;
 
-static int trust_1oidany(const X509_TRUST *trust, X509 *x);
-static int trust_compat(const X509_TRUST *trust, X509 *x);
-
-static int obj_trust(int id, X509 *x);
-
-static const X509_TRUST trstandard[] = {
-    {X509_TRUST_COMPAT, trust_compat, 0},
-    {X509_TRUST_SSL_CLIENT, trust_1oidany, NID_client_auth},
-    {X509_TRUST_SSL_SERVER, trust_1oidany, NID_server_auth},
-    {X509_TRUST_EMAIL, trust_1oidany, NID_email_protect},
-    {X509_TRUST_OBJECT_SIGN, trust_1oidany, NID_code_sign},
-    {X509_TRUST_TSA, trust_1oidany, NID_time_stamp}};
-
-static const X509_TRUST *X509_TRUST_get0(int id) {
-  for (const auto &t : trstandard) {
-    if (t.trust == id) {
-      return &t;
-    }
-  }
-  return NULL;
-}
-
-int X509_check_trust(X509 *x, int id, int flags) {
-  if (id == -1) {
-    return X509_TRUST_TRUSTED;
-  }
-  // We get this as a default value
-  if (id == 0) {
-    int rv = obj_trust(NID_anyExtendedKeyUsage, x);
-    if (rv != X509_TRUST_UNTRUSTED) {
-      return rv;
-    }
-    return trust_compat(NULL, x);
-  }
-  const X509_TRUST *pt = X509_TRUST_get0(id);
-  if (pt == NULL) {
-    // Unknown trust IDs are silently reintrepreted as NIDs. This is unreachable
-    // from the certificate verifier itself, but wpa_supplicant relies on it.
-    // Note this relies on commonly-used NIDs and trust IDs not colliding.
-    return obj_trust(id, x);
-  }
-  return pt->check_trust(pt, x);
-}
-
-int X509_is_valid_trust_id(int trust) {
-  return X509_TRUST_get0(trust) != NULL;
-}
-
-static int trust_1oidany(const X509_TRUST *trust, X509 *x) {
-  if (x->aux && (x->aux->trust || x->aux->reject)) {
-    return obj_trust(trust->nid, x);
-  }
-  // we don't have any trust settings: for compatibility we return trusted
-  // if it is self signed
-  return trust_compat(trust, x);
-}
-
-static int trust_compat(const X509_TRUST *trust, X509 *x) {
-  if (!x509v3_cache_extensions(x)) {
-    return X509_TRUST_UNTRUSTED;
-  }
-  if (x->ex_flags & EXFLAG_SS) {
-    return X509_TRUST_TRUSTED;
-  } else {
-    return X509_TRUST_UNTRUSTED;
-  }
-}
-
-static int obj_trust(int id, X509 *x) {
-  X509_CERT_AUX *ax = x->aux;
+int obj_trust(int id, const X509 *x) {
+  auto *impl = FromOpaque(x);
+  X509_CERT_AUX *ax = impl->aux;
   if (!ax) {
     return X509_TRUST_UNTRUSTED;
   }
@@ -115,4 +52,71 @@ static int obj_trust(int id, X509 *x) {
     }
   }
   return X509_TRUST_UNTRUSTED;
+}
+
+int trust_compat(const X509_TRUST *trust, const X509 *x) {
+  auto *impl = FromOpaque(x);
+  if (!x509v3_cache_extensions(x)) {
+    return X509_TRUST_UNTRUSTED;
+  }
+  if (impl->ex_flags & EXFLAG_SS) {
+    return X509_TRUST_TRUSTED;
+  } else {
+    return X509_TRUST_UNTRUSTED;
+  }
+}
+
+int trust_1oidany(const X509_TRUST *trust, const X509 *x) {
+  auto *impl = FromOpaque(x);
+  if (impl->aux && (impl->aux->trust || impl->aux->reject)) {
+    return obj_trust(trust->nid, impl);
+  }
+  // we don't have any trust settings: for compatibility we return trusted
+  // if it is self signed
+  return trust_compat(trust, impl);
+}
+
+const X509_TRUST trstandard[] = {
+    {X509_TRUST_COMPAT, trust_compat, 0},
+    {X509_TRUST_SSL_CLIENT, trust_1oidany, NID_client_auth},
+    {X509_TRUST_SSL_SERVER, trust_1oidany, NID_server_auth},
+    {X509_TRUST_EMAIL, trust_1oidany, NID_email_protect},
+    {X509_TRUST_OBJECT_SIGN, trust_1oidany, NID_code_sign},
+    {X509_TRUST_TSA, trust_1oidany, NID_time_stamp}};
+
+const X509_TRUST *X509_TRUST_get0(int id) {
+  for (const auto &t : trstandard) {
+    if (t.trust == id) {
+      return &t;
+    }
+  }
+  return nullptr;
+}
+
+}  // namespace
+
+int X509_check_trust(const X509 *x, int id, int flags) {
+  if (id == -1) {
+    return X509_TRUST_TRUSTED;
+  }
+  // We get this as a default value
+  if (id == 0) {
+    int rv = obj_trust(NID_anyExtendedKeyUsage, x);
+    if (rv != X509_TRUST_UNTRUSTED) {
+      return rv;
+    }
+    return trust_compat(nullptr, x);
+  }
+  const X509_TRUST *pt = X509_TRUST_get0(id);
+  if (pt == nullptr) {
+    // Unknown trust IDs are silently reintrepreted as NIDs. This is unreachable
+    // from the certificate verifier itself, but wpa_supplicant relies on it.
+    // Note this relies on commonly-used NIDs and trust IDs not colliding.
+    return obj_trust(id, x);
+  }
+  return pt->check_trust(pt, x);
+}
+
+int bssl::X509_is_valid_trust_id(int trust) {
+  return X509_TRUST_get0(trust) != nullptr;
 }
