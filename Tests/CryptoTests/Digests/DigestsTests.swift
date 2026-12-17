@@ -158,6 +158,7 @@ class DigestsTests: XCTestCase {
 #endif // !CRYPTOKIT_IN_SEP
     }
     
+    @available(iOS 13.2, macOS 10.15, watchOS 6.1, tvOS 13.2, macCatalyst 13.2, *)
     func testBlockSizes() {
         XCTAssertEqual(Insecure.MD5.blockByteCount, 64)
         XCTAssertEqual(Insecure.SHA1.blockByteCount, 64)
