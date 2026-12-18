@@ -45,6 +45,8 @@ add_library(CryptoExtras
   "EC/PKCS8DERRepresentation.swift"
   "EC/PKCS8PrivateKey.swift"
   "EC/RFC8410AlgorithmIdentifier.swift"
+  "PostQuantum/PostQuantumKeyDER.swift"
+  "PostQuantum/PostQuantumKeys+DER.swift"
   "ECToolbox/BoringSSL/ECToolbox_boring.swift"
   "ECToolbox/ECToolbox.swift"
   "H2G/HashToField.swift"
