@@ -95,7 +95,7 @@ extension FixedWidthInteger {
         var bn = BIGNUM()
         BN_init(&bn)
         defer {
-            BN_clear(&bn)
+            BN_clear_free(&bn)
         }
 
         BN_set_word(&bn, .init(self))
