@@ -10,49 +10,37 @@ on:
     - cron: "0 8,20 * * *"
 
 jobs:
-  unit-tests:
-    name: Unit tests
-    uses: apple/swift-nio/.github/workflows/unit_tests.yml@main
+  tests:
+    name: Tests
+    uses: swiftlang/github-workflows/.github/workflows/package_test.yml@0.0.19
     with:
-      linux_5_10_arguments_override: "--explicit-target-dependency-import-check error"
-      linux_6_1_arguments_override: "--explicit-target-dependency-import-check error"
-      linux_6_2_arguments_override: "--explicit-target-dependency-import-check error"
-      linux_6_3_arguments_override: "--explicit-target-dependency-import-check error"
-      linux_nightly_next_arguments_override: "--explicit-target-dependency-import-check error"
-      linux_nightly_main_arguments_override: "--explicit-target-dependency-import-check error"
-      windows_6_1_enabled: true
-      windows_6_2_enabled: true
-      windows_6_3_enabled: true
-      windows_nightly_next_enabled: true
-      windows_nightly_main_enabled: true
-      windows_6_1_arguments_override: "--explicit-target-dependency-import-check error"
-      windows_6_2_arguments_override: "--explicit-target-dependency-import-check error"
-      windows_6_3_arguments_override: "--explicit-target-dependency-import-check error"
-      windows_nightly_next_arguments_override: "--explicit-target-dependency-import-check error"
-      windows_nightly_main_arguments_override: "--explicit-target-dependency-import-check error"
+      linux_swift_versions: '["6.2", "6.3", "6.4", "nightly-release", "nightly-main"]'
+      linux_use_docker: true
+      # The Cxx interop check needs jq.
+      linux_setup_command: apt-get update -q && apt-get install -y -q jq
+      linux_command: |
+        Test: swift test
+        Release-Build: swift build -c release
+      linux_version_overrides: "--explicit-target-dependency-import-check error"
+      linux_static_sdk_versions: '["6.4", "nightly-main"]'
 
-  release-builds:
-    name: Release builds
-    uses: apple/swift-nio/.github/workflows/release_builds.yml@main
-    with:
-      windows_6_1_enabled: true
-      windows_6_2_enabled: true
-      windows_6_3_enabled: true
-      windows_nightly_next_enabled: true
-      windows_nightly_main_enabled: true
+      windows_swift_versions: '["6.2", "6.3", "6.4", "nightly-release", "nightly-main"]'
+      # The containers carry the latest patch releases; the native installs pin older ones: https://github.com/swiftlang/github-workflows/issues/356
+      windows_use_docker: true
+      # Flags are inline because 0.0.19 quotes container arguments; use windows_version_overrides once a release includes https://github.com/swiftlang/github-workflows/pull/362
+      windows_command: |
+        Test: swift test --explicit-target-dependency-import-check error
+        Release-Build: swift build -c release --explicit-target-dependency-import-check error
 
-  cxx-interop:
-    name: Cxx interop
-    uses: apple/swift-nio/.github/workflows/cxx_interop.yml@main
+      macos_swift_versions: '["6.2", "6.3", "6.4"]'
+      macos_xcode_versions: '["latest-beta"]'
+      macos_runner_pool: nightly
+      xcode_scheme: swift-crypto-Package
+      xcode_targets: '[macOS, Catalyst, iOS, watchOS, tvOS, visionOS]'
 
-  static-sdk:
-    name: Static SDK
-    uses: apple/swift-nio/.github/workflows/static_sdk.yml@main
-
-  macos-tests:
-    name: macOS tests
-    uses: apple/swift-nio/.github/workflows/macos_tests.yml@main
-    with:
-      runner_pool: nightly
-      build_scheme: swift-crypto-Package
-      swift_6_1_enabled: false
+      # Not run by this package.
+      enable_macos_swiftly: false
+      enable_wasm_sdk_build: false
+      enable_embedded_wasm_sdk_build: false
+      enable_android_sdk_build: false
+      enable_freebsd: false
