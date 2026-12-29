@@ -366,8 +366,8 @@ extension _RSA.Signing {
     public struct Padding: Sendable {
         internal enum Backing {
             case pkcs1v1_5
-            case pss
-            case pssZero // NOTE: this is internal-only, for RSABSSA.
+            /// A `nil` salt length is the size of the digest.
+            case pss(saltLength: Int?)
         }
 
         internal var backing: Backing
@@ -387,14 +387,21 @@ extension _RSA.Signing {
         /// PSS padding using MGF1.
         ///
         /// MGF1 is parameterised with a hash function. The salt length will be the size of the digest from the given hash function.
-        public static let PSS = Self(.pss)
+        public static let PSS = Self(.pss(saltLength: nil))
 
-        /// PSS padding using MGF1, with zero-length salt.
+        /// PSS padding using MGF1, with a salt of `saltLength` bytes.
         ///
-        /// MGF1 is parameterised with a hash function. The salt length is overriden to be zero.
+        /// MGF1 is parameterised with the same hash function as the digest. Use this to interoperate with signers
+        /// that use a salt length other than the size of the digest, which RFC 4055 permits. Prefer `PSS` otherwise.
         ///
-        /// - NOTE: This is not API and is only accessible through the RSA Blind Signatures API.
-        internal static let PSSZERO = Self(.pssZero)
+        /// A salt length of zero makes signatures deterministic.
+        ///
+        /// A negative salt length, or one too long for the key and digest, never verifies, and signing with it throws.
+        ///
+        /// - Parameter saltLength: The length of the salt in bytes.
+        public static func PSS(saltLength: Int) -> Self {
+            Self(.pss(saltLength: saltLength))
+        }
     }
 }
 

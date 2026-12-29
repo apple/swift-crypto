@@ -388,25 +388,20 @@ extension BoringSSLRSAPublicKey {
                             signaturePtr.count,
                             rsaPublicKey
                         )
-                    case .pss:
+                    case .pss(let saltLength):
+                        // Negative values are BoringSSL's RSA_PSS_SALTLEN_* sentinels.
+                        guard let saltLength = CInt(exactly: saltLength ?? hashDigestType.digestLength),
+                            saltLength >= 0
+                        else {
+                            return 0
+                        }
                         return RSA_verify_pss_mgf1(
                             rsaPublicKey,
                             digestPtr.baseAddress,
                             digestPtr.count,
                             hashDigestType.dispatchTable,
                             hashDigestType.dispatchTable,
-                            CInt(hashDigestType.digestLength),
-                            signaturePtr.baseAddress,
-                            signaturePtr.count
-                        )
-                    case .pssZero:
-                        return RSA_verify_pss_mgf1(
-                            rsaPublicKey,
-                            digestPtr.baseAddress,
-                            digestPtr.count,
-                            hashDigestType.dispatchTable,
-                            hashDigestType.dispatchTable,
-                            CInt(0),
+                            saltLength,
                             signaturePtr.baseAddress,
                             signaturePtr.count
                         )
@@ -904,7 +899,13 @@ extension BoringSSLRSAPrivateKey {
                         )
                         outputLength = Int(writtenLength)
                         return rc
-                    case .pss:
+                    case .pss(let saltLength):
+                        // Negative values are BoringSSL's RSA_PSS_SALTLEN_* sentinels.
+                        guard let saltLength = CInt(exactly: saltLength ?? hashDigestType.digestLength),
+                            saltLength >= 0
+                        else {
+                            return 0
+                        }
                         return RSA_sign_pss_mgf1(
                             rsaPrivateKey,
                             &outputLength,
@@ -914,19 +915,7 @@ extension BoringSSLRSAPrivateKey {
                             digestPtr.count,
                             hashDigestType.dispatchTable,
                             hashDigestType.dispatchTable,
-                            CInt(hashDigestType.digestLength)
-                        )
-                    case .pssZero:
-                        return RSA_sign_pss_mgf1(
-                            rsaPrivateKey,
-                            &outputLength,
-                            bufferPtr.baseAddress,
-                            bufferPtr.count,
-                            digestPtr.baseAddress,
-                            digestPtr.count,
-                            hashDigestType.dispatchTable,
-                            hashDigestType.dispatchTable,
-                            CInt(0)
+                            saltLength
                         )
                     }
                 }
