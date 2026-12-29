@@ -502,7 +502,7 @@ extension _RSA.BlindSigning.PublicKey {
         case .PSS:
             return self.backing.isValidSignature(signature, for: H.hash(data: message.rawRepresentation), padding: .PSS)
         case .PSSZERO:
-            return self.backing.isValidSignature(signature, for: H.hash(data: message.rawRepresentation), padding: .PSSZERO)
+            return self.backing.isValidSignature(signature, for: H.hash(data: message.rawRepresentation), padding: .PSS(saltLength: 0))
         }
     }
 }

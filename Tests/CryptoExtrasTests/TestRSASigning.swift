@@ -336,6 +336,43 @@ final class TestRSASigning: XCTestCase {
         try implicitHashingWithImplicitPadding(key: key, data: data)
     }
 
+    func testPSSSigningWithExplicitSaltLength() throws {
+        let key = try _RSA.Signing.PrivateKey(keySize: .bits2048)
+        let digest = SHA256.hash(data: Data("hello, world".utf8))
+        // A 256-byte encoded message less the 32-byte digest and 2 bytes of framing.
+        let maximumSaltLength = 222
+
+        for saltLength in [0, 20, 32, 64, maximumSaltLength] {
+            let signature = try key.signature(for: digest, padding: .PSS(saltLength: saltLength))
+            XCTAssertTrue(key.publicKey.isValidSignature(signature, for: digest, padding: .PSS(saltLength: saltLength)))
+            XCTAssertFalse(
+                key.publicKey.isValidSignature(signature, for: digest, padding: .PSS(saltLength: saltLength + 1))
+            )
+            XCTAssertEqual(
+                key.publicKey.isValidSignature(signature, for: digest, padding: .PSS),
+                saltLength == SHA256.byteCount
+            )
+        }
+
+        let defaultSignature = try key.signature(for: digest, padding: .PSS)
+        XCTAssertTrue(
+            key.publicKey.isValidSignature(defaultSignature, for: digest, padding: .PSS(saltLength: SHA256.byteCount))
+        )
+    }
+
+    func testPSSSaltLengthOutOfRange() throws {
+        let key = try _RSA.Signing.PrivateKey(keySize: .bits2048)
+        let digest = SHA256.hash(data: Data("hello, world".utf8))
+        let signature = try key.signature(for: digest, padding: .PSS)
+
+        // -1 and -2 are BoringSSL's RSA_PSS_SALTLEN_DIGEST and RSA_PSS_SALTLEN_AUTO: passed through, the first would
+        // verify this signature and the second would verify a signature with any salt length.
+        for saltLength in [-1, -2, Int.min, 223, Int.max] {
+            XCTAssertFalse(key.publicKey.isValidSignature(signature, for: digest, padding: .PSS(saltLength: saltLength)))
+            XCTAssertThrowsError(try key.signature(for: digest, padding: .PSS(saltLength: saltLength)))
+        }
+    }
+
     // Test-only 2048-bit key. Its modulus starts with 0x8 so that `signature + n` still fits in 256 bytes.
     //
     // Raw-padded signatures were produced from the private exponent `d` (`openssl rsa -noout -text`) with Python:
@@ -1344,35 +1381,35 @@ final class TestRSASigning: XCTestCase {
             return
         }
 
-        switch (group.sha, group.sLen) {
-        case ("SHA-1", 20),
-            ("SHA-256", 32),
-            ("SHA-384", 48),
-            ("SHA-512", 52):
-            // Supported hash functions using the same length salt as their digest size, supported.
-            ()
-        default:
-            // Unsupported hash function or unsupported salt length, skip.
-            return
-        }
-
         for test in group.tests {
-            let valid: Bool
-
             let signature = _RSA.Signing.RSASignature(rawRepresentation: test.signatureBytes)
 
+            func isValid<Hash: HashFunction>(_: Hash.Type) -> Bool {
+                let digest = Hash.hash(data: test.messageBytes)
+                let valid = derKey.isValidSignature(signature, for: digest, padding: .PSS(saltLength: group.sLen))
+                if group.sLen == Hash.Digest.byteCount {
+                    XCTAssertEqual(
+                        derKey.isValidSignature(signature, for: digest, padding: .PSS),
+                        valid,
+                        "test number \(test.tcId): .PSS disagrees with .PSS(saltLength: \(group.sLen))"
+                    )
+                }
+                return valid
+            }
+
+            let valid: Bool
             switch group.sha {
             case "SHA-1":
-                valid = derKey.isValidSignature(signature, for: Insecure.SHA1.hash(data: test.messageBytes), padding: .PSS)
+                valid = isValid(Insecure.SHA1.self)
             case "SHA-224":
                 // Unsupported but not in error, skip.
                 continue
             case "SHA-256":
-                valid = derKey.isValidSignature(signature, for: SHA256.hash(data: test.messageBytes), padding: .PSS)
+                valid = isValid(SHA256.self)
             case "SHA-384":
-                valid = derKey.isValidSignature(signature, for: SHA384.hash(data: test.messageBytes), padding: .PSS)
+                valid = isValid(SHA384.self)
             case "SHA-512":
-                valid = derKey.isValidSignature(signature, for: SHA512.hash(data: test.messageBytes), padding: .PSS)
+                valid = isValid(SHA512.self)
             default:
                 preconditionFailure("Unexpected sha: \(group.sha)")
             }
